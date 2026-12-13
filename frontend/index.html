@@ -18,7 +18,7 @@
     <section id="authView" class="auth-layout">
       <div class="intro"><p class="eyebrow">LOCAL AUTO RIDES · NEPAL</p><h1>Go where you need,<br /><em>the easy way.</em></h1><p>Book a short city ride in Mahendranagar or Dhangadhi. The fare is shown before you request.</p><div class="city-tags"><span>Mahendranagar</span><span>Dhangadhi</span></div></div>
       <form id="authForm" class="panel auth-panel">
-        <div id="authRequestStep"><h2>Sign in or create an account</h2><p class="subtle">Local development sign-in only. Enter a fictional +977 number; no SMS is sent and the number is not verified.</p><label>Phone number<input name="phone" inputmode="tel" autocomplete="tel" placeholder="+9779800000001" required minlength="8" maxlength="24" /></label><label>Your name<input name="name" autocomplete="name" required minlength="2" maxlength="80" /></label><button class="primary wide" type="submit">Get a development code</button></div>
+        <div id="authRequestStep"><h2>Sign in or create an account</h2><p id="loginHelp" class="subtle">Local development sign-in only. Enter a fictional +977 number; no SMS is sent and the number is not verified.</p><label>Phone number<input name="phone" inputmode="tel" autocomplete="tel" placeholder="+9779800000001" required minlength="8" maxlength="24" /></label><label>Your name<input name="name" autocomplete="name" required minlength="2" maxlength="80" /></label><button class="primary wide" type="submit">Get a development code</button></div>
         <div id="authVerifyStep" class="hidden"><h2>Enter your code</h2><p id="otpNotice" class="notice">Development code only. No SMS was sent.</p><label>Six-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required /></label><button class="primary wide" type="button" id="verifyButton">Continue</button><button class="text-button" type="button" id="changePhoneButton">Change phone number</button></div>
         <p class="fineprint">Local prototype: driver listings and ride updates come from real accounts in this database. Do not use for emergencies or real paid rides.</p>
       </form>
@@ -54,6 +54,5 @@
   <dialog id="codeDialog" class="dialog"><div class="dialog-content"><p class="eyebrow">KEEP THIS CODE PRIVATE</p><h2>Ride request saved</h2><p>Your trip code is used by the assigned driver to start this ride.</p><div id="tripCode" class="trip-code"></div><p class="fineprint">Cash is due at the end of the trip. The request itself does not mean a driver has accepted.</p><button id="codeDone" class="primary wide" type="button">Got it</button></div></dialog>
   <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" defer></script>
   <script src="/static/app.js" defer></script>
-  <script>if ('serviceWorker' in navigator) window.addEventListener('load',()=>navigator.serviceWorker.register('/service-worker.js').catch(()=>{}));</script>
 </body>
 </html>

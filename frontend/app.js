@@ -1,5 +1,5 @@
 const $ = (selector) => document.querySelector(selector);
-const state = { account: null, me: null, pendingPhone: "", pendingName: "", pickup: null, destinationPin: null, map: null, pickupMarker: null, destinationMarker: null, routeLine: null, mapMode: "pickup", lang: localStorage.getItem("sajilo-language") || "en", timer: null, heartbeatTimer: null };
+const state = { account: null, me: null, pendingPhone: "", pendingName: "", pickup: null, destinationPin: null, map: null, pickupMarker: null, destinationMarker: null, routeLine: null, mapMode: "pickup", capabilities: {}, lang: localStorage.getItem("sajilo-language") || "en", timer: null, heartbeatTimer: null };
 const terminal = new Set(["completed", "cancelled"]);
 const labels = {
   en: { book: "Book a ride", trips: "My trips", driver: "Driver", admin: "Admin", signout: "Sign out", name: "Namaste", passenger: "PASSENGER", signIn: "Sign in or create an account", getCode: "Get a development code", codeOnly: "Development code only. No SMS was sent.", continue: "Continue", request: "Request an auto", cash: "Cash ride", approved: "Approved", pending: "Pending review", rejected: "Application needs an update", online: "Online", offline: "Offline", noDrivers: "No approved drivers are online in this city right now.", noTrips: "No trips yet.", emptyApps: "No driver applications yet.", error: "Something went wrong. Please try again." },
@@ -71,11 +71,11 @@ async function init() {
   try {
     state.me = await api("me"); state.account = state.me;
     $("#authView").classList.add("hidden"); $("#appView").classList.remove("hidden"); $("#logoutButton").classList.remove("hidden");
-    configureRole(); await refreshAll(); initMap();
+    configureRole(); await loadCapabilities(); await refreshAll(); initMap(); await checkPaymentReturn();
     if (state.me.role === "passenger") await loadPlaces();
     state.timer = window.setInterval(() => void refreshAll(true), 12000);
   } catch { $("#authView").classList.remove("hidden"); $("#appView").classList.add("hidden"); }
-  loadCapabilities();
+  if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("/service-worker.js").catch(() => {}), { once: true });
 }
 function configureRole() {
   const t = language();
@@ -105,8 +105,26 @@ async function refreshAll(quiet = false) {
   catch (error) { if (!quiet) showAlert(error.message); }
 }
 async function loadCapabilities() {
-  try { const c = await api("capabilities"); const sms = c.sms === "development_code_only" ? "Development code only · no SMS" : "SMS unavailable"; $("#capabilities").textContent = `${sms} · cash only`; }
+  try {
+    const c = await api("capabilities"); state.capabilities = c;
+    const dev = c.sms === "development_code_only";
+    $("#loginHelp").textContent = dev ? "Development sign-in only. Use a fictional +977 number; a code is displayed here and no SMS is sent." : c.sms === "ready" ? "Enter your phone number. A one-time verification code will be sent by SMS." : "Phone verification is not configured for this server.";
+    $("#authForm button[type=submit]").textContent = dev ? "Get a development code" : "Send verification code";
+    const providers = [c.khalti === "ready" ? `Khalti ${c.khalti_mode}` : "", c.esewa === "ready" ? `eSewa ${c.esewa_mode}` : ""].filter(Boolean).join(" + ");
+    $("#capabilities").textContent = `${dev ? "Development OTP only · no SMS" : c.sms === "ready" ? "SMS verification connected" : "SMS not configured"} · ${providers || "cash available"}`;
+  }
   catch { $("#capabilities").textContent = "API capability status unavailable"; }
+}
+async function checkPaymentReturn() {
+  const params = new URLSearchParams(location.search); const paymentId = params.get("payment_id"); const provider = params.get("payment_provider") || "khalti";
+  if (!paymentId || !/^[0-9a-f-]{36}$/i.test(paymentId) || !["khalti", "esewa"].includes(provider)) return;
+  try {
+    const callbackData = params.get("data")?.replaceAll(" ", "+") || null;
+    const result = await api(`payments/${provider}/${paymentId}/verify`, { method: "POST", body: JSON.stringify({ data: callbackData }) });
+    history.replaceState(null, "", location.pathname);
+    showAlert(result.status === "completed" ? "Khalti payment verified by the server." : `Payment status: ${result.status}. The app has not marked this ride paid.`);
+    await loadTrips();
+  } catch (error) { showAlert(`Payment could not be verified yet: ${error.message}`); }
 }
 async function loadDrivers() {
   if (state.me?.role !== "passenger") return;
@@ -126,6 +144,11 @@ function renderRide(ride) {
   if (isDriver && ride.status === "accepted") actions.push(`<button class="secondary" data-ride-action="arrive" data-id="${ride.id}">Mark arrived</button>`);
   if (isDriver && ride.status === "arrived") actions.push(`<label class="code-entry">Passenger trip code<input data-trip-code="${ride.id}" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="4 digits" /></label><button class="primary" data-ride-action="start" data-id="${ride.id}">Start ride</button>`);
   if (isDriver && ride.status === "started") actions.push(`<button class="primary" data-ride-action="complete" data-id="${ride.id}">Complete ride</button>`);
+  if (!isDriver && ride.status === "completed" && !["khalti", "esewa"].includes(ride.payment_method)) {
+    if (state.capabilities.khalti === "ready") actions.push(`<button class="primary" data-pay-gateway="khalti" data-ride-id="${ride.id}">Pay Rs ${Number(ride.fare_npr).toLocaleString("en-IN")} with Khalti${state.capabilities.khalti_mode === "sandbox" ? " · Test" : ""}</button>`);
+    if (state.capabilities.esewa === "ready") actions.push(`<button class="secondary" data-pay-gateway="esewa" data-ride-id="${ride.id}">Pay Rs ${Number(ride.fare_npr).toLocaleString("en-IN")} with eSewa${state.capabilities.esewa_mode === "sandbox" ? " · Test" : ""}</button>`);
+  }
+  if (!isDriver && ["khalti", "esewa"].includes(ride.payment_method)) actions.push(`<span class="status-chip completed">${escapeText(ride.payment_method)} payment verified</span>`);
   if (["accepted", "arrived", "started"].includes(ride.status)) actions.push(ride.contact_ready && ride.contact_phone ? `<a class="secondary call-link" href="tel:${encodeURIComponent(ride.contact_phone)}">Call ${escapeText(ride.contact_phone)}</a>` : `<button class="secondary" data-phone-consent="${ride.id}" data-consent="${ride.my_phone_shared ? "false" : "true"}">${ride.my_phone_shared ? "Hide my number" : "Share phone for this ride"}</button>`);
   if (["requested", "accepted", "arrived"].includes(ride.status) && (state.me.role !== "driver" || ride.driver_name)) actions.push(`<button class="secondary" data-ride-action="cancel" data-id="${ride.id}">Cancel</button>`);
   const chat = ride.status !== "requested" ? `<details class="chat-box" data-chat="${ride.id}"><summary>Trip messages</summary><div class="message-list" data-messages="${ride.id}"><p class="empty">Open to load messages.</p></div>${["accepted", "arrived", "started"].includes(ride.status) ? `<form class="chat-form" data-chat-form="${ride.id}"><input name="body" maxlength="1000" placeholder="Message your trip partner" required /><button class="secondary" type="submit">Send</button></form>` : ""}</details>` : "";
@@ -215,7 +238,7 @@ $("#authForm").addEventListener("submit", async (event) => {
   event.preventDefault(); clearAlert();
   const button = event.currentTarget.querySelector("button[type=submit]"); setButtonBusy(button, true, "Creating code…");
   const form = new FormData(event.currentTarget); state.pendingPhone = String(form.get("phone")); state.pendingName = String(form.get("name"));
-  try { const result = await api("auth/request-otp", { method: "POST", body: JSON.stringify({ phone: state.pendingPhone }) }); $("#authRequestStep").classList.add("hidden"); $("#authVerifyStep").classList.remove("hidden"); $("#authForm [name=code]").value = result.development_code || ""; $("#otpNotice").textContent = `${language().codeOnly} ${result.development_code ? `Code: ${result.development_code}` : ""}`; }
+  try { const result = await api("auth/request-otp", { method: "POST", body: JSON.stringify({ phone: state.pendingPhone }) }); $("#authRequestStep").classList.add("hidden"); $("#authVerifyStep").classList.remove("hidden"); $("#authForm [name=code]").value = result.development_code || ""; $("#otpNotice").textContent = result.development_code ? `${result.message} Code: ${result.development_code}` : result.message; }
   catch (error) { showAlert(error.message); } finally { setButtonBusy(button, false); }
 });
 $("#verifyButton").addEventListener("click", async () => {
@@ -258,6 +281,20 @@ $("#codeDone").addEventListener("click", () => { $("#codeDialog").close(); activ
 document.addEventListener("click", async (event) => {
   const rideButton = event.target.closest("[data-ride-action]");
   if (rideButton) return void handleRideAction(rideButton);
+  const paymentButton = event.target.closest("[data-pay-gateway]");
+  if (paymentButton) {
+    try {
+      const provider = paymentButton.dataset.payGateway;
+      const result = await api(`rides/${paymentButton.dataset.rideId}/payments/${provider}`, { method: "POST" });
+      if (provider === "esewa" && result.form_url && result.form_fields) {
+        const form = document.createElement("form"); form.method = "POST"; form.action = result.form_url; form.hidden = true;
+        for (const [name, value] of Object.entries(result.form_fields)) { const input = document.createElement("input"); input.type = "hidden"; input.name = name; input.value = String(value); form.append(input); }
+        document.body.append(form); form.submit();
+      } else if (result.payment_url) location.assign(result.payment_url);
+      else await loadTrips();
+    } catch (error) { showAlert(error.message); }
+    return;
+  }
   const consentButton = event.target.closest("[data-phone-consent]");
   if (consentButton) { try { await api(`rides/${consentButton.dataset.phoneConsent}/phone-consent`, { method: "POST", body: JSON.stringify({ share_phone: consentButton.dataset.consent === "true" }) }); await loadTrips(); if (state.me.role === "driver") await renderDriver(); } catch (error) { showAlert(error.message); } return; }
   const decisionButton = event.target.closest("[data-driver-decision]");

@@ -1,89 +1,102 @@
-# Local development
+# Local development and gateway setup
 
-This build is a development MVP. It does not send SMS, process online payments,
-calculate road routes, dispatch emergency help, or represent a live driver
-network. Use fictional test accounts and do not enter real identity documents
-or sensitive passenger information.
+Sajilo Sawari is a local development MVP, not a launch-ready transport
+service. Use fictional accounts and rides. This guide describes the current
+implementation; a provider is not live merely because its code path exists.
 
-## Run with SQLite
+## Run locally with SQLite
 
 From the repository root in PowerShell:
 
 ```powershell
-py -3.12 -m venv .venv
+py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e .
+python -m pip install -e ".[test]"
 Copy-Item .env.example .env
 ```
 
-Edit `.env` and set `APP_SECRET` to a new random value of at least 32 characters.
-To make an administrator account, set `ADMIN_PHONE` to a development phone
-number in international format, such as `+9779800000000`. The code shown in
-the browser is a local-only development OTP; no SMS is sent. Do not use a real
-personal account in this mode.
-
-Initialize the database and start the service:
+Set a unique development `APP_SECRET` (at least 32 characters) and optionally
+`ADMIN_PHONE` in `.env`. Keep provider secrets out of Git and chat. Then:
 
 ```powershell
 python -m alembic upgrade head
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000`. API docs are at `http://127.0.0.1:8000/docs`.
-To sign in, type any fictional number in international format such as
-`+9779800000001`, enter a name, select **Get a development code**, then enter
-the six-digit code shown on the page. This is a local development OTP only:
-no SMS or phone ownership check occurs. Do not enter a real personal number.
-The number configured as `ADMIN_PHONE` gets the admin role; all other new
-numbers get passenger accounts. To test driver features, apply from a separate
-fictional account, approve it from the admin account, then sign in as that
-driver and open **Driver**.
+Open `http://127.0.0.1:8000`; API documentation is at `/docs`. In development
+only, `SMS_PROVIDER=development` displays the one-time code in the app. Use
+fictional phone numbers. New accounts are passengers; a driver application
+must be reviewed by an administrator before driver availability is enabled.
 
-For a booking, choose a pickup and destination by clicking the map, or enter
-landmark descriptions. **Use my location** asks the browser for permission only
-after a click. A pickup pin is local until **Share my pickup pin** is checked;
-the assigned driver receives it after accepting. The passenger and the driver
-can each separately consent to phone sharing on an accepted trip. Neither side
-sees a number until both consent; **Call** opens the device's dialer and never
-places a call automatically. Trip messages remain available as an alternative.
+Run checks with:
 
-Drivers can go online without sharing location. To support nearest-driver
-estimates, check **Share my live location** before going online and approve the
-browser prompt. The app updates the shared position every 20 seconds while the
-driver is online and sharing; if updates stop, the server marks availability
-stale after 60 seconds. The passenger sees only an approximate straight-line
-distance, not the driver's coordinates. Drivers see opted-in pickup requests
-ranked by straight-line distance; an exact pickup pin is revealed to the
-assigned driver only after acceptance. No street routing or road distance API
-is connected. The passenger-entered/estimated road distance affects the fare.
+```powershell
+python -m pytest -q
+node --check frontend/app.js
+```
 
-The map uses online OpenStreetMap raster tiles and displays the required
-attribution. Internet access is needed to load tiles; the standard community
-tile endpoint is not an offline map or a guaranteed production service. Do not
-prefetch its tiles for offline use. Use a contracted tile provider or a
-self-hosted service before production.
+## Phone verification
 
-## Run with Docker Compose
+The production adapter uses Twilio Verify via API key authentication. Configure
+`SMS_PROVIDER=twilio`, `TWILIO_VERIFY_SERVICE_SID`, `TWILIO_API_KEY`, and
+`TWILIO_API_SECRET` in a secret manager or an untracked local `.env`. The
+application does not return a code in this mode. Configure and test a real
+Verify service and Nepal-capable sender ID with Twilio before inviting users.
+Twilio's Nepal guidance calls out sender registration and carrier restrictions;
+delivery and pricing depend on the account and destination.
 
-Copy `.env.example` to `.env`, set a unique `APP_SECRET` and optionally
-`ADMIN_PHONE`, then run `docker compose up --build`. The API is bound to
-`127.0.0.1:8000`; PostgreSQL data is stored in the named Compose volume.
+## Online payment integrations
 
-## Current boundaries
+Cash remains available. Khalti and eSewa can be enabled independently by
+configuring their merchant credentials in the server environment. Both default
+to sandbox mode. Only after a completed ride can its passenger open a checkout.
+The server verifies the transaction with the provider and matches the amount
+and order before recording the gateway as paid. Browser redirects alone never
+prove payment. Set `KHALTI_MODE=production` and/or `ESEWA_MODE=production` only
+after completing provider merchant onboarding and testing the live account.
 
-- OTP is generated locally only when `APP_ENV=development`; production login
-  returns unavailable until a real SMS delivery adapter is implemented.
-- Only cash rides can be requested. The API records cash due after the trip;
-  it does not verify a payment.
-- Passenger and driver location sharing are off by default. Browser location is
-  requested only after an explicit control. Passenger pins reach only the
-  assigned driver after acceptance. Driver positions are used for distance
-  estimates and are not included in the public driver listing.
-- Phone contact is per-trip mutual consent; numbers are returned only to the
-  two trip participants during an accepted/arrived/started trip.
-- Map proximity is a Haversine straight-line estimate. Road routes, GPS quality
-  guarantees, and offline tiles are not available.
-- Ride requests are visible to approved, online drivers in the same city.
-  A trip is accepted only after a driver explicitly accepts it.
-- The prototype root `index.html` remains a simulated demo and is separate from
-  this database-backed app.
+Supported variables:
+
+- Khalti: `KHALTI_MODE`, `KHALTI_SECRET_KEY`.
+- eSewa: `ESEWA_MODE`, `ESEWA_PRODUCT_CODE`, `ESEWA_SECRET_KEY`.
+
+There is no universal “all gateways” credential or protocol. Fonepay,
+ConnectIPS, NepalPay QR and individual bank integrations are not implemented
+or connected. Their capability entries explicitly report this. Each requires
+merchant/acquiring-bank onboarding, current integration documentation,
+credentials, and provider-specific verification. Do not enable a gateway by
+guessing request parameters or trusting a client callback. Keep cash available
+until each integration has passed sandbox and live reconciliation.
+
+## Docker Compose
+
+Copy `.env.example` to `.env`, set unique `APP_SECRET` and `POSTGRES_PASSWORD`
+values (use URL-safe characters for the password), then run:
+
+```powershell
+docker compose up --build
+```
+
+The app and database ports are for local use; the API is bound to loopback.
+The Compose database password no longer has a built-in default. Do not expose
+this configuration directly to the internet. A production deployment still
+needs TLS termination, a managed secret store, hardened database/backups,
+monitoring, recovery procedures, rate-limit review, and an operational support
+plan.
+
+## Safety and launch boundaries
+
+- There is no promise of zero security incidents. The app has revocable opaque
+  server-side sessions, same-origin checks, security headers, host validation,
+  OTP throttling, and server-verified gateway lookups, but needs independent
+  security review and operational hardening before real riders use it.
+- Admin approval is not identity or vehicle verification. Do not onboard real
+  drivers until an appropriate verification and dispute process exists.
+- Location sharing is opt-in. Proximity is a straight-line estimate, not road
+  routing or ETA. Community OpenStreetMap tiles are online only and are not a
+  guaranteed production tile service.
+- Trip chat is not end-to-end encrypted. The service cannot guarantee a ride,
+  emergency response, payment refund, phone/SMS delivery, or real-world help.
+- Payment and OTP automated tests use mocked provider calls. No live SMS,
+  payment transaction, physical-device scenario, or production deployment was
+  verified as part of those tests.

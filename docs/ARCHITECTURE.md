@@ -9,9 +9,10 @@
   OpenAPI at `/openapi.json`.
 - **Persistence**: SQLAlchemy with an Alembic initial migration. SQLite is the
   default for local development. Docker Compose runs PostgreSQL.
-- **Authentication**: short-lived, signed, HttpOnly, SameSite cookies. OTP
-  creation is development-only, expires after five minutes, and is limited to
-  five verification attempts and one request per 45 seconds per phone.
+- **Authentication**: opaque high-entropy HttpOnly cookies with hashed,
+  server-side revocable sessions; Secure in production and SameSite strict.
+  OTP supports development-only codes or an optional Twilio Verify adapter.
+  Requests are rate limited by phone and client IP; OTP attempts are capped.
 - **Roles**: passengers, drivers and administrators. A configured development
   administrator phone is promoted on OTP sign-in. Driver applications require
   an administrator approval before the driver can appear online.
@@ -33,12 +34,17 @@
   returns the other party's number only while both consent and the ride remains
   active. Cancellation clears location and contact consent.
 
-## Not yet implemented
+## Not yet implemented / not production verified
 
-- Production SMS delivery, OTP vendor callbacks, phone-number verification,
-  account recovery and abuse controls by IP/device.
-- eSewa and Khalti checkout/webhook verification. Only cash can be selected;
-  a recorded fare is not proof that cash was paid.
+- Production SMS delivery has not been verified. Twilio Verify is an optional
+  adapter, but real service credentials, Nepal sender configuration and
+  delivery tests are required. Account recovery and device-level abuse controls
+  are not implemented.
+- Khalti and eSewa have optional checkout and server-side status verification;
+  merchant credentials and live transactions have not been verified. Fonepay,
+  ConnectIPS, NepalPay QR, and other bank/payment integrations are not
+  implemented and need partner onboarding and provider-specific specs. Cash
+  remains available; a recorded cash fare is not independently verified.
 - Geocoding, road routing, ETA, push notifications or automatic dispatch. A
   driver must accept a request explicitly. Community OSM tiles are online only
   and must not be treated as an offline or guaranteed production tile service.
@@ -48,11 +54,16 @@
   retention jobs, monitoring, deployment and Android/TWA packaging.
 - Full Nepali translation. The language toggle currently translates the main
   navigation and sign-in strings; many booking and driver strings remain English.
+- Independent security review, live SMS/payment reconciliation, production
+  deployment, operational support, monitoring and tested backups/recovery.
 
 ## Product data model
 
 - `accounts`: phone identity, display name, role and language.
-- `otp_codes`: one hashed, short-lived code per phone with an attempt count.
+- `otp_codes`: short-lived verification state with an attempt count.
+- `login_sessions`: hashed opaque session tokens with expiry and revocation.
+- `auth_rate_buckets`: hashed, time-windowed OTP request counters.
+- `payments`: provider-specific checkout and verified transaction state.
 - `driver_profiles`: city, vehicle type, plate, review status, online state and
   optional device location fields.
 - `rides`: passenger, accepted driver, manually entered pickup/destination,

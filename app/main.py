@@ -1,31 +1,41 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import base64
+import json
+import ipaddress
 import math
 import re
 import secrets
 import uuid
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 
-from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
+import httpx
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import case, delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
-from .models import Account, DriverProfile, OtpCode, Ride, RideRating, SavedPlace, TripMessage, now_utc
+from .models import Account, AuthRateBucket, DriverProfile, LoginSession, OtpCode, Payment, Ride, RideRating, SavedPlace, TripMessage, now_utc
 
 
 cfg = settings()
-if cfg.app_env.lower() == "production" and (len(cfg.app_secret) < 32 or cfg.app_secret == "local-development-key-change-me-1234567890"):
+if cfg.app_env.lower() == "production" and (len(cfg.app_secret) < 32 or cfg.app_secret == "local-development-key-change-me-1234567890" or "replace-this" in cfg.app_secret.lower()):
     raise RuntimeError("APP_SECRET must contain at least 32 characters in production")
-app = FastAPI(title="Sajilo Sawari API", version="0.1.0", description="Local-first booking and trip lifecycle. SMS and online payments require configured providers.")
+production = cfg.app_env.lower() == "production"
+app = FastAPI(title="Sajilo Sawari API", version="0.1.0", description="Local-first booking and trip lifecycle. SMS and online payments require configured providers.", docs_url=None if production else "/docs", redoc_url=None if production else "/redoc", openapi_url=None if production else "/openapi.json")
 app.mount("/static", StaticFiles(directory="frontend"), name="static")
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=[host.strip() for host in cfg.allowed_hosts.split(",") if host.strip()])
 
-COOKIE = "sajilo_session"
+COOKIE = "__Host-sajilo_session" if production else "sajilo_session"
 SESSION_AGE = 60 * 60 * 24 * 14
 DRIVER_STALE_AFTER = timedelta(seconds=60)
 
@@ -34,34 +44,157 @@ def _sign(value: str) -> str:
     return hmac.new(cfg.app_secret.encode(), value.encode(), hashlib.sha256).hexdigest()
 
 
-def _session_value(account_id: str) -> str:
-    expires = str(int(datetime.now(timezone.utc).timestamp()) + SESSION_AGE)
-    value = f"{account_id}.{expires}"
-    return f"{value}.{_sign(value)}"
+def _new_session_token() -> str:
+    # Only the hash of this high-entropy opaque token is persisted server-side.
+    return secrets.token_urlsafe(32)
 
 
-def _read_session(value: str | None) -> str | None:
+def _session_hash(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _enforce_auth_rate_limit(db: Session, kind: str, value: str, maximum: int, window_seconds: int) -> None:
+    key = hmac.new(cfg.app_secret.encode(), f"{kind}:{value}".encode(), hashlib.sha256).hexdigest()
+    now = now_utc()
+    cutoff = now - timedelta(seconds=window_seconds)
+    db.execute(delete(AuthRateBucket).where(AuthRateBucket.window_started < now - timedelta(days=2)))
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else postgresql_insert
+    stmt = insert(AuthRateBucket).values(bucket_key=key, window_started=now, hit_count=1)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[AuthRateBucket.bucket_key],
+        set_={
+            "window_started": case((AuthRateBucket.window_started < cutoff, now), else_=AuthRateBucket.window_started),
+            "hit_count": case((AuthRateBucket.window_started < cutoff, 1), else_=AuthRateBucket.hit_count + 1),
+        },
+    ).returning(AuthRateBucket.hit_count)
+    count = db.scalar(stmt)
+    db.commit()
+    if count and count > maximum:
+        raise HTTPException(429, "Too many verification attempts. Try again later.", headers={"Retry-After": str(window_seconds)})
+
+
+def _revoke_session(value: str | None, db: Session) -> None:
     if not value:
-        return None
-    try:
-        account_id, expires, signature = value.split(".", 2)
-        signed = f"{account_id}.{expires}"
-        if int(expires) < int(datetime.now(timezone.utc).timestamp()):
-            return None
-        return account_id if hmac.compare_digest(signature, _sign(signed)) else None
-    except (ValueError, TypeError):
-        return None
+        return
+    session = db.get(LoginSession, _session_hash(value))
+    if session and session.revoked_at is None:
+        session.revoked_at = now_utc()
 
 
 def current_account(
     session_cookie: Annotated[str | None, Cookie(alias=COOKIE)] = None,
     db: Session = Depends(get_db),
 ) -> Account:
-    account_id = _read_session(session_cookie)
-    account = db.get(Account, account_id) if account_id else None
+    session = db.get(LoginSession, _session_hash(session_cookie)) if session_cookie else None
+    if session and (session.revoked_at or session.expires_at.replace(tzinfo=timezone.utc) <= now_utc()):
+        session = None
+    account = db.get(Account, session.account_id) if session else None
     if not account:
         raise HTTPException(401, "Sign in to continue")
     return account
+
+
+@app.middleware("http")
+async def browser_security_headers(request, call_next):
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        if origin:
+            try:
+                origin_url = httpx.URL(origin)
+                expected_url = httpx.URL(cfg.public_base_url) if production else httpx.URL(str(request.url))
+            except (httpx.InvalidURL, ValueError):
+                return Response(status_code=403, content="Cross-origin request rejected")
+            same_origin = (origin_url.scheme, origin_url.host, origin_url.port) == (expected_url.scheme, expected_url.host, expected_url.port)
+            if not same_origin:
+                return Response(status_code=403, content="Cross-origin request rejected")
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=()"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://tile.openstreetmap.org; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://rc-epay.esewa.com.np https://epay.esewa.com.np"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+    if production:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
+
+@app.on_event("startup")
+def validate_production_configuration() -> None:
+    if not production:
+        return
+    missing = []
+    if len(cfg.app_secret) < 32 or cfg.app_secret == "local-development-key-change-me-1234567890" or "replace-this" in cfg.app_secret.lower():
+        missing.append("APP_SECRET (unique random 32+ character value)")
+    if not cfg.admin_phone:
+        missing.append("ADMIN_PHONE")
+    if cfg.sms_provider != "twilio" or not all((cfg.twilio_verify_service_sid, cfg.twilio_api_key, cfg.twilio_api_secret)):
+        missing.append("Twilio Verify credentials and SMS_PROVIDER=twilio")
+    if not cfg.public_base_url.startswith("https://"):
+        missing.append("PUBLIC_BASE_URL using HTTPS")
+    if "*" in cfg.allowed_hosts or not cfg.allowed_hosts.strip():
+        missing.append("ALLOWED_HOSTS without wildcard")
+    if cfg.database_url.startswith("sqlite"):
+        missing.append("PostgreSQL DATABASE_URL for production")
+    if cfg.khalti_secret_key and cfg.khalti_mode not in ("sandbox", "production"):
+        missing.append("KHALTI_MODE set to sandbox or production")
+    if cfg.esewa_secret_key and (cfg.esewa_mode not in ("sandbox", "production") or not cfg.esewa_product_code):
+        missing.append("valid ESEWA_MODE and ESEWA_PRODUCT_CODE")
+    if missing:
+        raise RuntimeError("Production configuration incomplete: " + ", ".join(missing))
+
+
+def _twilio_verify(path: str, data: dict[str, str]) -> dict:
+    url = f"https://verify.twilio.com/v2/Services/{cfg.twilio_verify_service_sid}/{path}"
+    try:
+        response = httpx.post(url, data=data, auth=(cfg.twilio_api_key, cfg.twilio_api_secret), timeout=8.0)
+        if response.status_code >= 400:
+            raise HTTPException(502, "Phone verification service rejected the request")
+        return response.json()
+    except httpx.TimeoutException as error:
+        raise HTTPException(504, "Phone verification service timed out") from error
+    except httpx.HTTPError as error:
+        raise HTTPException(502, "Phone verification service is unavailable") from error
+    except ValueError as error:
+        raise HTTPException(502, "Phone verification service returned an invalid response") from error
+
+
+def _khalti_api(path: str, payload: dict) -> dict:
+    base = "https://dev.khalti.com/api/v2" if cfg.khalti_mode == "sandbox" else "https://khalti.com/api/v2"
+    try:
+        response = httpx.post(f"{base}/{path.strip('/')}/", json=payload, headers={"Authorization": f"Key {cfg.khalti_secret_key}"}, timeout=12.0)
+        if response.status_code >= 400:
+            raise HTTPException(502, "Payment provider rejected the request")
+        return response.json()
+    except httpx.TimeoutException as error:
+        raise HTTPException(504, "Payment provider timed out") from error
+    except httpx.HTTPError as error:
+        raise HTTPException(502, "Payment provider is unavailable") from error
+    except ValueError as error:
+        raise HTTPException(502, "Payment provider returned an invalid response") from error
+
+
+def _esewa_signature(fields: dict[str, str], secret: str, names: str) -> str:
+    message = ",".join(f"{name}={fields[name]}" for name in names.split(","))
+    digest = hmac.new(secret.encode("utf-8"), message.encode("utf-8"), hashlib.sha256).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+def _esewa_status(payment: Payment) -> dict:
+    url = "https://rc.esewa.com.np/api/epay/transaction/status/" if cfg.esewa_mode == "sandbox" else "https://esewa.com.np/api/epay/transaction/status/"
+    try:
+        response = httpx.get(url, params={"product_code": cfg.esewa_product_code, "total_amount": f"{payment.amount_paisa / 100:.2f}", "transaction_uuid": payment.purchase_order_id}, timeout=12.0)
+        if response.status_code >= 400:
+            raise HTTPException(502, "eSewa status verification failed")
+        return response.json()
+    except httpx.TimeoutException as error:
+        raise HTTPException(504, "eSewa status service timed out") from error
+    except httpx.HTTPError as error:
+        raise HTTPException(502, "eSewa status service is unavailable") from error
+    except ValueError as error:
+        raise HTTPException(502, "eSewa returned an invalid status response") from error
 
 
 def require_role(account: Account, *roles: str) -> None:
@@ -168,6 +301,10 @@ class PhoneConsentInput(BaseModel):
     share_phone: bool
 
 
+class PaymentCallback(BaseModel):
+    data: str | None = Field(default=None, max_length=8192)
+
+
 class TripMessageInput(BaseModel):
     body: str = Field(min_length=1, max_length=1000)
 
@@ -216,6 +353,7 @@ def _clear_stale_driver_locations(db: Session) -> None:
 def _ride_dict(ride: Ride, viewer: Account, db: Session) -> dict:
     passenger = db.get(Account, ride.passenger_id)
     driver = db.get(Account, ride.driver_id) if ride.driver_id else None
+    latest_payment = db.scalar(select(Payment).where(Payment.ride_id == ride.id).order_by(Payment.created_at.desc()).limit(1))
     pin_visible = bool(ride.share_pin and ride.pickup_latitude is not None and viewer.id == ride.driver_id)
     driver_profile = db.scalar(select(DriverProfile).where(DriverProfile.account_id == viewer.id)) if viewer.role == "driver" else None
     distance_to_pickup = None
@@ -237,6 +375,7 @@ def _ride_dict(ride: Ride, viewer: Account, db: Session) -> dict:
         "seats": ride.seats,
         "fare_npr": ride.fare_npr,
         "payment_method": ride.payment_method,
+        "payment_status": latest_payment.status if latest_payment else None,
         "status": ride.status,
         "passenger_name": passenger.display_name if passenger else "",
         "driver_name": driver.display_name if driver else None,
@@ -274,37 +413,62 @@ def health(db: Session = Depends(get_db)):
         db.execute(select(1))
     except Exception as error:
         raise HTTPException(503, "Database unavailable") from error
-    return {"status": "ok", "environment": cfg.app_env, "database": "connected", "sms": "development_code_only" if cfg.app_env.lower() == "development" else "not_configured", "online_payments": "not_implemented"}
+    sms_status = "development_code_only" if cfg.sms_provider == "development" and cfg.app_env.lower() == "development" else "twilio_verify" if cfg.sms_provider == "twilio" and cfg.twilio_verify_service_sid and cfg.twilio_api_key and cfg.twilio_api_secret else "not_configured"
+    payment_providers = [name for name, configured in (("khalti", bool(cfg.khalti_secret_key)), ("esewa", bool(cfg.esewa_secret_key and cfg.esewa_product_code))) if configured]
+    return {"status": "ok", "environment": cfg.app_env, "database": "connected", "sms": sms_status, "online_payments": payment_providers or ["cash"]}
 
 
 @app.post("/api/auth/request-otp")
-def request_otp(body: OtpRequest, db: Session = Depends(get_db)):
-    if cfg.app_env.lower() != "development":
-        raise HTTPException(503, "SMS sign-in is unavailable until an SMS provider is configured")
+def request_otp(body: OtpRequest, request: Request, db: Session = Depends(get_db)):
     phone = _normalize_phone(body.phone)
+    client_ip = request.client.host if request.client else "unknown"
+    trusted_proxies = {value.strip() for value in cfg.trusted_proxy_ips.split(",") if value.strip()}
+    forwarded_for = request.headers.get("x-forwarded-for", "").split(",")
+    if client_ip in trusted_proxies and forwarded_for:
+        try:
+            client_ip = str(ipaddress.ip_address(forwarded_for[0].strip()))
+        except ValueError:
+            raise HTTPException(400, "Invalid client network metadata")
+    _enforce_auth_rate_limit(db, "phone", phone, maximum=10, window_seconds=3600)
+    _enforce_auth_rate_limit(db, "ip", client_ip, maximum=30, window_seconds=3600)
     existing_code = db.get(OtpCode, phone)
     if existing_code and (datetime.now(timezone.utc) - existing_code.created_at.replace(tzinfo=timezone.utc)).total_seconds() < 45:
-        raise HTTPException(429, "Wait 45 seconds before requesting another development code")
-    code = f"{secrets.randbelow(1_000_000):06d}"
+        raise HTTPException(429, "Wait 45 seconds before requesting another verification code")
+    provider_enabled = cfg.sms_provider == "twilio" and all((cfg.twilio_verify_service_sid, cfg.twilio_api_key, cfg.twilio_api_secret))
+    if provider_enabled:
+        _twilio_verify("Verifications", {"To": phone, "Channel": "sms"})
+        code = None
+    elif cfg.app_env.lower() == "development" and cfg.sms_provider == "development":
+        code = f"{secrets.randbelow(1_000_000):06d}"
+    else:
+        raise HTTPException(503, "Phone verification is not configured")
     expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
     item = db.get(OtpCode, phone)
     if item:
-        item.code_hash, item.expires_at, item.attempts = _otp_hash(phone, code), expiry, 0
+        item.code_hash, item.expires_at, item.attempts = _otp_hash(phone, code or secrets.token_urlsafe(24)), expiry, 0
         item.created_at = now_utc()
     else:
-        db.add(OtpCode(phone=phone, code_hash=_otp_hash(phone, code), expires_at=expiry, attempts=0))
+        db.add(OtpCode(phone=phone, code_hash=_otp_hash(phone, code or secrets.token_urlsafe(24)), expires_at=expiry, attempts=0))
     db.commit()
-    # Deliberately exposed only in local development and visibly labelled in the client.
-    return {"message": "Development code created. No SMS was sent.", "development_code": code, "expires_in_seconds": 300}
+    if code:
+        # Deliberately exposed only in local development and visibly labelled in the client.
+        return {"message": "Development code created. No SMS was sent.", "development_code": code, "expires_in_seconds": 300}
+    return {"message": "Verification code sent by SMS.", "expires_in_seconds": 300}
 
 
 @app.post("/api/auth/verify-otp")
-def verify_otp(body: OtpVerify, response: Response, db: Session = Depends(get_db)):
+def verify_otp(body: OtpVerify, response: Response, session_cookie: Annotated[str | None, Cookie(alias=COOKIE)] = None, db: Session = Depends(get_db)):
     phone = _normalize_phone(body.phone)
     otp = db.get(OtpCode, phone)
     if not otp or otp.attempts >= 5 or otp.expires_at.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
         raise HTTPException(401, "Code expired or unavailable. Request a new code.")
-    if not hmac.compare_digest(otp.code_hash, _otp_hash(phone, body.code)):
+    if cfg.sms_provider == "twilio" and all((cfg.twilio_verify_service_sid, cfg.twilio_api_key, cfg.twilio_api_secret)):
+        otp.attempts += 1
+        db.commit()
+        check = _twilio_verify("VerificationCheck", {"To": phone, "Code": body.code})
+        if check.get("status") != "approved":
+            raise HTTPException(401, "That code did not match or has expired")
+    elif not hmac.compare_digest(otp.code_hash, _otp_hash(phone, body.code)):
         otp.attempts += 1
         db.commit()
         raise HTTPException(401, "That code did not match")
@@ -318,13 +482,19 @@ def verify_otp(body: OtpVerify, response: Response, db: Session = Depends(get_db
     account.language = body.language
     if cfg.admin_phone and hmac.compare_digest(phone, _normalize_phone(cfg.admin_phone)):
         account.role = "admin"
-    response.set_cookie(COOKIE, _session_value(account.id), httponly=True, samesite="strict", secure=cfg.app_env.lower() == "production", max_age=SESSION_AGE, path="/")
+    _revoke_session(session_cookie, db)
+    session_token = _new_session_token()
+    db.execute(delete(LoginSession).where(LoginSession.expires_at <= now_utc()))
+    db.add(LoginSession(token_hash=_session_hash(session_token), account_id=account.id, expires_at=now_utc() + timedelta(seconds=SESSION_AGE)))
+    response.set_cookie(COOKIE, session_token, httponly=True, samesite="strict", secure=production, max_age=SESSION_AGE, path="/")
     db.commit()
     return {"account": {"id": account.id, "name": account.display_name, "role": account.role, "language": account.language}}
 
 
 @app.post("/api/auth/logout", status_code=204)
-def logout(response: Response):
+def logout(response: Response, session_cookie: Annotated[str | None, Cookie(alias=COOKIE)] = None, db: Session = Depends(get_db)):
+    _revoke_session(session_cookie, db)
+    db.commit()
     response.delete_cookie(COOKIE, path="/")
 
 
@@ -354,7 +524,8 @@ def apply_driver(body: DriverApplication, account: Account = Depends(current_acc
 
 
 @app.get("/api/drivers")
-def available_drivers(city: Literal["Mahendranagar", "Dhangadhi"] | None = None, db: Session = Depends(get_db)):
+def available_drivers(city: Literal["Mahendranagar", "Dhangadhi"] | None = None, account: Account = Depends(current_account), db: Session = Depends(get_db)):
+    require_role(account, "passenger")
     cutoff = now_utc() - DRIVER_STALE_AFTER
     _clear_stale_driver_locations(db)
     query = select(DriverProfile).where(DriverProfile.status == "approved", DriverProfile.online.is_(True), DriverProfile.last_seen >= cutoff)
@@ -479,7 +650,7 @@ def _assigned_ride(ride_id: str, account: Account, db: Session) -> Ride:
     ride = db.get(Ride, ride_id)
     if not ride:
         raise HTTPException(404, "Ride not found")
-    if account.id not in (ride.driver_id, ride.passenger_id) and account.role != "admin":
+    if account.id not in (ride.driver_id, ride.passenger_id):
         raise HTTPException(404, "Ride not found")
     return ride
 
@@ -515,7 +686,11 @@ def start_ride(ride_id: str, body: TripCode, account: Account = Depends(current_
     ride = _assigned_ride(ride_id, account, db)
     if ride.driver_id != account.id or ride.status != "arrived":
         raise HTTPException(409, "The assigned driver must arrive before starting the ride")
+    if ride.trip_code_attempts >= 5:
+        raise HTTPException(429, "Trip code attempts exceeded. Ask the passenger to cancel and create a new ride.")
     if not hmac.compare_digest(ride.trip_code_hash, _otp_hash(ride.passenger_id, body.code)):
+        ride.trip_code_attempts += 1
+        db.commit()
         raise HTTPException(401, "Trip code does not match")
     ride.status = "started"
     db.commit()
@@ -532,7 +707,167 @@ def complete_ride(ride_id: str, account: Account = Depends(current_account), db:
     ride.share_pin, ride.pickup_latitude, ride.pickup_longitude = False, None, None
     ride.passenger_share_phone = ride.driver_share_phone = False
     db.commit()
-    return {"ride": _ride_dict(ride, account, db), "payment_state": "cash_due_at_ride_end"}
+    return {"ride": _ride_dict(ride, account, db), "payment_state": "payment_due"}
+
+
+@app.post("/api/rides/{ride_id}/payments/khalti")
+def initiate_khalti_payment(ride_id: str, account: Account = Depends(current_account), db: Session = Depends(get_db)):
+    require_role(account, "passenger")
+    if not cfg.khalti_secret_key:
+        raise HTTPException(503, "Khalti checkout is not configured")
+    ride = db.get(Ride, ride_id)
+    if not ride or ride.passenger_id != account.id:
+        raise HTTPException(404, "Ride not found")
+    if ride.status != "completed":
+        raise HTTPException(409, "Pay through the app after the driver marks the ride complete")
+    if ride.payment_method == "khalti":
+        return {"status": "completed", "payment_url": None}
+    existing = db.scalar(select(Payment).where(Payment.ride_id == ride.id, Payment.status.in_(("initiated", "pending"))).order_by(Payment.created_at.desc()).limit(1))
+    if existing and existing.payment_url:
+        return {"status": existing.status, "payment_url": existing.payment_url, "payment_id": existing.id}
+    payment_id = str(uuid.uuid4())
+    order_id = f"SS-{uuid.uuid4().hex}"
+    payment = Payment(id=payment_id, ride_id=ride.id, passenger_id=account.id, purchase_order_id=order_id, amount_paisa=ride.fare_npr * 100, status="initiated")
+    db.add(payment)
+    db.commit()
+    base_url = cfg.public_base_url.rstrip("/")
+    return_url = f"{base_url}/?payment_provider=khalti&payment_id={payment_id}"
+    payload = {"return_url": return_url, "website_url": base_url, "amount": payment.amount_paisa, "purchase_order_id": order_id, "purchase_order_name": f"Sajilo Sawari ride {ride.id[:8]}"}
+    try:
+        initiated = _khalti_api("epayment/initiate", payload)
+    except HTTPException:
+        payment.status = "initiation_failed"
+        db.commit()
+        raise
+    payment_url = initiated.get("payment_url")
+    payment_host = httpx.URL(payment_url).host.lower() if isinstance(payment_url, str) else ""
+    allowed_hosts = {"test-pay.khalti.com"} if cfg.khalti_mode == "sandbox" else {"pay.khalti.com"}
+    if not initiated.get("pidx") or payment_host not in allowed_hosts:
+        payment.status = "provider_response_invalid"
+        db.commit()
+        raise HTTPException(502, "Payment provider returned an invalid checkout response")
+    payment.pidx, payment.payment_url = initiated["pidx"], payment_url
+    db.commit()
+    return {"status": payment.status, "payment_url": payment.payment_url, "payment_id": payment.id}
+
+
+@app.post("/api/rides/{ride_id}/payments/esewa")
+def initiate_esewa_payment(ride_id: str, account: Account = Depends(current_account), db: Session = Depends(get_db)):
+    require_role(account, "passenger")
+    if not cfg.esewa_secret_key or not cfg.esewa_product_code:
+        raise HTTPException(503, "eSewa checkout is not configured")
+    ride = db.get(Ride, ride_id)
+    if not ride or ride.passenger_id != account.id:
+        raise HTTPException(404, "Ride not found")
+    if ride.status != "completed":
+        raise HTTPException(409, "Pay through the app after the driver marks the ride complete")
+    if ride.payment_method == "esewa":
+        return {"status": "completed", "form_url": None}
+    existing = db.scalar(select(Payment).where(Payment.ride_id == ride.id, Payment.provider == "esewa", Payment.status.in_(("initiated", "pending"))).order_by(Payment.created_at.desc()).limit(1))
+    if existing:
+        payment = existing
+    else:
+        payment = Payment(id=str(uuid.uuid4()), ride_id=ride.id, passenger_id=account.id, provider="esewa", purchase_order_id=f"SS-{uuid.uuid4().hex}", amount_paisa=ride.fare_npr * 100, status="initiated")
+        db.add(payment)
+        db.commit()
+    base_url = cfg.public_base_url.rstrip("/")
+    return_url = f"{base_url}/?payment_provider=esewa&payment_id={payment.id}"
+    fields = {"amount": f"{payment.amount_paisa / 100:.2f}", "tax_amount": "0", "total_amount": f"{payment.amount_paisa / 100:.2f}", "transaction_uuid": payment.purchase_order_id, "product_code": cfg.esewa_product_code, "product_service_charge": "0", "product_delivery_charge": "0", "success_url": return_url, "failure_url": return_url, "signed_field_names": "total_amount,transaction_uuid,product_code"}
+    fields["signature"] = _esewa_signature(fields, cfg.esewa_secret_key, fields["signed_field_names"])
+    form_url = "https://rc-epay.esewa.com.np/api/epay/main/v2/form" if cfg.esewa_mode == "sandbox" else "https://epay.esewa.com.np/api/epay/main/v2/form"
+    payment.payment_url = form_url
+    db.commit()
+    return {"status": payment.status, "form_url": form_url, "form_fields": fields, "payment_id": payment.id}
+
+
+@app.post("/api/payments/{provider}/{payment_id}/verify")
+def verify_payment(provider: Literal["khalti", "esewa"], payment_id: str, callback: PaymentCallback = PaymentCallback(), account: Account = Depends(current_account), db: Session = Depends(get_db)):
+    require_role(account, "passenger")
+    payment = db.get(Payment, payment_id)
+    if not payment or payment.passenger_id != account.id or payment.provider != provider:
+        raise HTTPException(404, "Payment not found")
+    if payment.status == "completed":
+        return {"status": "completed"}
+    if provider == "esewa":
+        if not cfg.esewa_secret_key or not cfg.esewa_product_code:
+            raise HTTPException(503, "eSewa verification is not configured")
+        if callback.data:
+            try:
+                returned = json.loads(base64.b64decode(callback.data, validate=True))
+                field_names = returned.get("signed_field_names", "")
+                allowed_fields = {"transaction_code", "status", "total_amount", "transaction_uuid", "product_code", "signed_field_names"}
+                if not field_names or any(name not in allowed_fields for name in field_names.split(",")):
+                    raise ValueError("Unexpected signed fields")
+                expected_signature = _esewa_signature(returned, cfg.esewa_secret_key, field_names)
+                if not hmac.compare_digest(str(returned.get("signature", "")), expected_signature):
+                    raise ValueError("Signature mismatch")
+                if returned.get("transaction_uuid") != payment.purchase_order_id or returned.get("product_code") != cfg.esewa_product_code:
+                    raise ValueError("Payment identity mismatch")
+                callback_amount = Decimal(str(returned.get("total_amount", "")).replace(",", ""))
+                if callback_amount * 100 != Decimal(payment.amount_paisa):
+                    raise ValueError("Payment amount mismatch")
+            except (ValueError, TypeError, KeyError, json.JSONDecodeError, InvalidOperation):
+                payment.status = "review_required"
+                db.commit()
+                raise HTTPException(401, "eSewa callback signature or transaction details are invalid")
+        result = _esewa_status(payment)
+        if result.get("code") == 0:
+            raise HTTPException(502, "eSewa status service is temporarily unavailable")
+        if result.get("product_code") != cfg.esewa_product_code or result.get("transaction_uuid") != payment.purchase_order_id:
+            payment.status = "review_required"
+            db.commit()
+            raise HTTPException(409, "eSewa transaction details do not match this payment")
+        try:
+            verified_amount = Decimal(str(result.get("total_amount")).replace(",", "")) * 100
+        except (TypeError, ValueError, InvalidOperation):
+            verified_amount = Decimal(-1)
+        if verified_amount != Decimal(payment.amount_paisa):
+            payment.status = "review_required"
+            db.commit()
+            raise HTTPException(409, "eSewa amount does not match this payment")
+        provider_status = str(result.get("status", "Unknown"))
+        if provider_status == "COMPLETE":
+            reference = result.get("ref_id")
+            if not reference:
+                payment.status = "review_required"
+                db.commit()
+                raise HTTPException(409, "eSewa did not return a transaction reference")
+            payment.status, payment.transaction_id = "completed", str(reference)
+            db.get(Ride, payment.ride_id).payment_method = "esewa"
+        elif provider_status in ("PENDING", "AMBIGUOUS"):
+            payment.status = provider_status.lower()
+        elif provider_status in ("FULL_REFUND", "PARTIAL_REFUND", "NOT_FOUND", "CANCELED"):
+            payment.status = provider_status.lower()
+        else:
+            payment.status = "review_required"
+        db.commit()
+        return {"status": payment.status}
+    if not payment.pidx or not cfg.khalti_secret_key:
+        raise HTTPException(409, "Payment has no active provider reference")
+    result = _khalti_api("epayment/lookup", {"pidx": payment.pidx})
+    if result.get("pidx") != payment.pidx:
+        payment.status = "review_required"
+        db.commit()
+        raise HTTPException(502, "Payment reference could not be verified")
+    provider_status = str(result.get("status", "Unknown"))
+    if provider_status == "Completed":
+        expected = (payment.amount_paisa, payment.purchase_order_id)
+        actual = (result.get("total_amount"), result.get("purchase_order_id"))
+        transaction_id = result.get("transaction_id")
+        if actual != expected or not transaction_id:
+            payment.status = "review_required"
+            db.commit()
+            raise HTTPException(409, "Payment details do not match this ride; support review is required")
+        payment.status, payment.transaction_id = "completed", str(transaction_id)
+        db.get(Ride, payment.ride_id).payment_method = "khalti"
+    elif provider_status in ("Pending", "Initiated"):
+        payment.status = provider_status.lower()
+    elif provider_status in ("User canceled", "Expired", "Refunded", "Partially Refunded"):
+        payment.status = provider_status.lower().replace(" ", "_")
+    else:
+        payment.status = "review_required"
+    db.commit()
+    return {"status": payment.status}
 
 
 @app.post("/api/rides/{ride_id}/cancel")
@@ -635,4 +970,7 @@ def delete_saved_place(place_id: str, account: Account = Depends(current_account
 
 @app.get("/api/capabilities")
 def capabilities():
-    return {"sms": "development_code_only" if cfg.app_env.lower() == "development" else "not_configured", "esewa": "not_implemented", "khalti": "not_implemented", "ride_matching": "driver_acceptance", "map": "pickup pin only with explicit permission"}
+    sms_status = "development_code_only" if cfg.sms_provider == "development" and cfg.app_env.lower() == "development" else "ready" if cfg.sms_provider == "twilio" and cfg.twilio_verify_service_sid and cfg.twilio_api_key and cfg.twilio_api_secret else "not_configured"
+    esewa_ready = bool(cfg.esewa_secret_key and cfg.esewa_product_code)
+    khalti_ready = bool(cfg.khalti_secret_key)
+    return {"sms": sms_status, "esewa": "ready" if esewa_ready else "not_configured", "esewa_mode": cfg.esewa_mode if esewa_ready else None, "khalti": "ready" if khalti_ready else "not_configured", "khalti_mode": cfg.khalti_mode if khalti_ready else None, "other_nepal_gateways": {"fonepay": "not_implemented_requires_merchant_onboarding_and_integration_spec", "connectips": "not_implemented_requires_bank_onboarding_and_integration_spec", "nepalpay_qr": "not_implemented_requires_partner_onboarding_and_integration_spec"}, "ride_matching": "driver_acceptance", "map": "pickup pin only with explicit permission"}

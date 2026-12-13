@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: sajilo
       POSTGRES_USER: sajilo
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-only-change-me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - sajilo-postgres:/var/lib/postgresql/data
     healthcheck:
@@ -18,7 +18,7 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-development}
       APP_SECRET: ${APP_SECRET:?Set APP_SECRET in .env}
-      DATABASE_URL: postgresql+psycopg://sajilo:${POSTGRES_PASSWORD:-local-dev-only-change-me}@db:5432/sajilo
+      DATABASE_URL: postgresql+psycopg://sajilo:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/sajilo
       ADMIN_PHONE: ${ADMIN_PHONE:-}
     ports:
       - "127.0.0.1:8000:8000"

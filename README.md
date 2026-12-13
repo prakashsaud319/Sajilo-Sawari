@@ -22,7 +22,7 @@ These describe the intended service; they are not all available in the current l
 - **Shared-seat option** — per-seat pricing for shared rides, full-auto price for private
 - **Live map** — see nearby autos, your assigned driver, and your trip in real time
 - **Driver mode** — go online, accept nearby requests, earnings dashboard, demand heat zones
-- **Cash-first payments** — pay the driver in cash; eSewa/Khalti integration in a later sprint
+- **Payment options** — cash plus optional Khalti/eSewa server-verified checkout when the operator supplies merchant credentials
 - **Nepali-first UI** with English toggle; light enough for budget Android phones
 - **Safety** — driver photo + plate before pickup, share-trip, SOS
 
@@ -31,22 +31,22 @@ These describe the intended service; they are not all available in the current l
 The root `index.html` is a **demonstration prototype**. Its drivers, trips,
 availability and earnings are simulated. It is not a production service.
 
-The first local full-stack MVP is implemented under `app/` and `frontend/`.
-It stores accounts, driver applications, ride lifecycle records, trip chat,
-ratings and saved places in SQLite or PostgreSQL. A manual local workflow using
-fictional accounts completed a ride. OTP codes are shown only in development
-mode; this does not send SMS. Driver approval is an administrator action.
-Online payment providers, production SMS, route calculation and Google Play
-packaging are not implemented or enabled.
+The full-stack MVP is implemented under `app/` and `frontend/`. It stores
+accounts, driver applications, ride lifecycle records, trip chat, ratings and
+saved places in SQLite or PostgreSQL. Authentication now supports local
+development OTP and an optional Twilio Verify adapter. Khalti/eSewa code paths
+use server-side transaction verification; live accounts are not configured.
+Driver approval remains an administrator action.
 
 | Area | Status in this repository |
 | --- | --- |
 | Passenger and driver prototype | Demo only; `index.html` |
 | Local API and database | Implemented; FastAPI + SQLAlchemy + Alembic |
-| Phone OTP | Development-only code; no SMS transmission |
+| Phone OTP | Development-only code or optional Twilio Verify; live delivery not verified |
 | Booking and driver acceptance | Local persisted lifecycle |
 | Cash | Recorded as cash due after completion; no payment processing |
-| eSewa / Khalti | Not implemented |
+| eSewa / Khalti | Optional integration code; credentials/live transactions not verified |
+| Fonepay / ConnectIPS / NepalPay QR / bank APIs | Not implemented; partner onboarding and provider specs required |
 | Live routing / map | Not implemented; pickup pin sharing is opt-in |
 | Android / Play Store | Not implemented |
 | Real-world pilot | Not conducted |
@@ -69,6 +69,9 @@ Portfolio: https://www.saudprakash.com.np
 
 ## Status
 
-🚧 Full-stack local MVP work is underway. This repository's existing public
-prototype is still simulated. No external service, payment, SMS gateway, live
-pilot or production deployment has been verified.
+🚧 This repository's root prototype is simulated. The local full-stack MVP has
+more complete authentication and payment integration paths, but no live SMS,
+payment, physical-device ride, security audit, pilot or production deployment
+has been verified. It is not ready for public launch. See
+[`PROJECT_STATUS.md`](PROJECT_STATUS.md) and
+[`docs/LOCAL_DEVELOPMENT.md`](docs/LOCAL_DEVELOPMENT.md).

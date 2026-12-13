@@ -2,60 +2,67 @@
 
 Updated 13 December 2026.
 
-## Verified in this working copy
+## Implemented in this branch
 
-- Repository: `prakashsaud319/Sajilo-Sawari`, branch `codex/full-stack-mvp`.
-- Added a same-origin FastAPI backend and responsive browser frontend under
-  `app/` and `frontend/`.
-- Added SQLAlchemy models and an Alembic initial migration for accounts,
-  development OTPs, driver applications, rides, trip messages, ratings and
-  saved places.
-- Added a development-only OTP flow, signed HttpOnly session cookie, admin
-  driver review, approved-driver availability, persisted ride status changes,
-  trip-code start check, participant chat, passenger rating, and saved places.
-- A manual local API workflow using fictional accounts completed the ride
-  from driver application and approval through acceptance, trip-code start,
-  chat, completion and rating. That workflow used an isolated temporary SQLite
-  database and did not contact SMS or payment services.
-- Python syntax compilation and JavaScript syntax check passed.
-- The local development preview is running at `http://127.0.0.1:8010`.
-- Added a Leaflet map centered approximately on Mahendranagar/Dhangadhi, map
-  clicks for pickup/destination, and explicit browser GPS capture. OpenStreetMap
-  tiles include attribution and require internet access.
-- Passenger pickup sharing and driver live-location sharing are independent,
-  off-by-default opt-ins. The driver browser sends a fresh position while
-  online; stale drivers expire after 60 seconds. Nearby estimates are
-  straight-line distances and do not expose driver coordinates to passengers.
-- Added per-ride mutual phone consent. Only after both passenger and assigned
-  driver agree during an active ride does the API reveal their respective
-  phone number and show a dialer link.
-- Applied Alembic migration `0003_location_contact` to the local development
-  database. A temporary fictional-account API smoke flow passed for GPS opt-in,
-  nearby distance, pickup-pin visibility after acceptance, and mutual phone
-  sharing. Temporary test data was isolated and removed.
-- Re-ran `node --check frontend/app.js` and Python `compileall` successfully.
+- FastAPI application and responsive browser UI with passenger and driver
+  accounts, driver review, ride lifecycle, participant chat, ratings, and
+  consent-based location and phone sharing.
+- Revocable opaque server-side login sessions, secure cookie settings,
+  same-origin mutation checks, security headers, trusted-host validation,
+  and database-backed OTP request throttling.
+- Development-only local OTP and a Twilio Verify production adapter. In
+  Twilio mode the app does not expose OTP codes.
+- Optional Khalti and eSewa checkout flows with sandbox/live configuration.
+  Payments are only recorded after server-side provider status verification
+  and matching transaction/order/amount checks.
+- Cash remains usable without an online payment account.
+- Migration `0004_security_payment` adds revocable sessions, auth rate-limit
+  buckets, payment records and trip-code attempt limits.
+- Automated backend tests in `tests/test_security_payments.py` cover session
+  revocation and cross-origin protection, passenger/driver/admin flows, OTP
+  throttling, a mocked Twilio Verify interaction, and mocked Khalti/eSewa
+  payment verification.
 
-## Boundaries and outstanding work
+## Gateway coverage
 
-- The root `index.html` is still a simulation. It is separate from the new app.
-- Only a local development OTP is available; no SMS is sent. Real accounts
-  cannot sign in until a production SMS provider is implemented.
-- Cash is the only selectable method. Cash completion is recorded as a trip
-  event, not independently verified payment.
-- Map tiles are online OpenStreetMap community tiles; there are no offline map
-  downloads, geocoding, street routing, route ETA, guaranteed GPS accuracy,
-  push service, document verification or production dispatch. Ride fare uses
-  a rough distance estimate entered/derived by the passenger, not a routed
-  distance.
-- Admin driver approval is not proof of identity or vehicle documents.
-- Trip chat is not end-to-end encrypted. The local database should contain
-  fictional development records only.
-- Docker/PostgreSQL startup, real-device browser location, mobile layouts,
-  external SMS integrations and deployment have not been verified in this
-  session. Automated UI test coverage has not been added.
-- No tests were added. The API smoke workflow was performed manually.
+Khalti and eSewa are implemented as optional integrations. They are not
+connected to a merchant account in this repository. Local tests mock provider
+responses and do not prove live checkout, settlement, refunds, or reconciliation.
 
-## Run
+Fonepay, ConnectIPS, NepalPay QR and individual Nepal bank rails are not
+implemented. They require separate merchant/acquirer onboarding, current
+provider specifications, and credentials. The capability API labels these as
+not implemented; the UI must not present them as active. There is no universal
+payment key that activates every Nepal gateway.
 
-Follow [`docs/LOCAL_DEVELOPMENT.md`](docs/LOCAL_DEVELOPMENT.md). The local
-preview database and `.env` are ignored by Git and are not part of the branch.
+## Verification status
+
+- Python test suite: **6 passed** (`.venv\Scripts\python.exe -m pytest -q tests`).
+- Frontend JavaScript syntax: passed (`node --check frontend/app.js`).
+- Python source compilation: passed (`compileall app migrations tests`).
+- `git diff --check`: passed; only Git's line-ending normalization notices.
+- Alembic migrations `0001` through `0004` applied successfully to a fresh
+  temporary SQLite database.
+- Runtime smoke check: local API returned 200 for the home page, `/api/health`
+  reported database connected, and `/api/capabilities` correctly reported
+  development OTP, cash only, Khalti/eSewa unconfigured, and other rails not
+  implemented. The temporary smoke server was not a public deployment.
+- No real Twilio SMS, live Khalti/eSewa transaction, bank gateway, or physical
+  phone test was performed.
+- No external security audit, penetration test, production TLS/domain setup,
+  real driver identity review, monitoring, backups/recovery exercise, or pilot
+  has been completed.
+- The root `index.html` remains a separate simulated prototype; it is not the
+  database-backed full-stack app.
+
+## Launch decision
+
+**Not ready for public launch.** The code now has a stronger authentication
+foundation and provider-verified payment flows, but production needs provider
+merchant accounts and secrets, tested Nepal SMS delivery, live payment
+reconciliation/refund operations, deployment hardening, independent security
+review, and real-device/pilot verification. No software can guarantee zero
+security breaches.
+
+See [`docs/LOCAL_DEVELOPMENT.md`](docs/LOCAL_DEVELOPMENT.md) for local setup,
+provider configuration, and safety boundaries.

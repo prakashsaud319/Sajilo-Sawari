@@ -32,6 +32,24 @@ class OtpCode(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
+class LoginSession(Base):
+    __tablename__ = "login_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuthRateBucket(Base):
+    __tablename__ = "auth_rate_buckets"
+
+    bucket_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_started: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 class DriverProfile(Base):
     __tablename__ = "driver_profiles"
 
@@ -70,7 +88,25 @@ class Ride(Base):
     payment_method: Mapped[str] = mapped_column(String(20), default="cash")
     status: Mapped[str] = mapped_column(String(20), default="requested", index=True)
     trip_code_hash: Mapped[str] = mapped_column(String(64))
+    trip_code_attempts: Mapped[int] = mapped_column(Integer, default=0)
     cancellation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+
+class Payment(Base):
+    __tablename__ = "payments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    ride_id: Mapped[str] = mapped_column(ForeignKey("rides.id"), index=True)
+    passenger_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(20), default="khalti")
+    purchase_order_id: Mapped[str] = mapped_column(String(64), unique=True)
+    pidx: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    payment_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    amount_paisa: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(32), default="initiated", index=True)
+    transaction_id: Mapped[str | None] = mapped_column(String(100), unique=True, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
 
