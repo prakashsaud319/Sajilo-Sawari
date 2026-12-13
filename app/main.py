@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -27,6 +27,7 @@ app.mount("/static", StaticFiles(directory="frontend"), name="static")
 
 COOKIE = "sajilo_session"
 SESSION_AGE = 60 * 60 * 24 * 14
+DRIVER_STALE_AFTER = timedelta(seconds=60)
 
 
 def _sign(value: str) -> str:
@@ -103,16 +104,17 @@ class DriverApplication(BaseModel):
 
 class AvailabilityInput(BaseModel):
     online: bool
+    share_location: bool = False
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
 
-    @field_validator("longitude")
-    @classmethod
-    def coordinate_pair(cls, value, info):
-        latitude = info.data.get("latitude")
-        if (value is None) != (latitude is None):
+    @model_validator(mode="after")
+    def coordinate_pair(self):
+        if (self.longitude is None) != (self.latitude is None):
             raise ValueError("Latitude and longitude must be provided together")
-        return value
+        if self.share_location and (not self.online or self.latitude is None):
+            raise ValueError("Turn on location sharing and provide your current location")
+        return self
 
 
 class RideRequest(BaseModel):
@@ -123,6 +125,7 @@ class RideRequest(BaseModel):
     ride_type: Literal["solo", "shared"] = "solo"
     seats: int = Field(default=1, ge=1, le=6)
     payment_method: Literal["cash"] = "cash"
+    share_phone: bool = False
     pickup_latitude: float | None = Field(default=None, ge=-90, le=90)
     pickup_longitude: float | None = Field(default=None, ge=-180, le=180)
     share_pin: bool = False
@@ -155,6 +158,16 @@ class CancelRide(BaseModel):
     reason: str = Field(default="Cancelled by participant", max_length=160)
 
 
+class NearbyDriversRequest(BaseModel):
+    city: Literal["Mahendranagar", "Dhangadhi"]
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+
+
+class PhoneConsentInput(BaseModel):
+    share_phone: bool
+
+
 class TripMessageInput(BaseModel):
     body: str = Field(min_length=1, max_length=1000)
 
@@ -185,10 +198,35 @@ def _fare(distance_km: float, ride_type: str, seats: int) -> int:
     return int(5 * math.floor(raw / 5 + 0.5))
 
 
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    earth_radius_km = 6371.0088
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    delta_phi, delta_lambda = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
+    value = math.sin(delta_phi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2) ** 2
+    value = min(1.0, max(0.0, value))
+    return earth_radius_km * 2 * math.atan2(math.sqrt(value), math.sqrt(1 - value))
+
+
+def _clear_stale_driver_locations(db: Session) -> None:
+    cutoff = now_utc() - DRIVER_STALE_AFTER
+    db.execute(update(DriverProfile).where(DriverProfile.share_location.is_(True), DriverProfile.last_seen < cutoff).values(share_location=False, latitude=None, longitude=None))
+    db.commit()
+
+
 def _ride_dict(ride: Ride, viewer: Account, db: Session) -> dict:
     passenger = db.get(Account, ride.passenger_id)
     driver = db.get(Account, ride.driver_id) if ride.driver_id else None
     pin_visible = bool(ride.share_pin and ride.pickup_latitude is not None and viewer.id == ride.driver_id)
+    driver_profile = db.scalar(select(DriverProfile).where(DriverProfile.account_id == viewer.id)) if viewer.role == "driver" else None
+    distance_to_pickup = None
+    if ride.share_pin and ride.pickup_latitude is not None and driver_profile and driver_profile.share_location and driver_profile.latitude is not None and driver_profile.longitude is not None:
+        distance_to_pickup = round(_haversine_km(driver_profile.latitude, driver_profile.longitude, ride.pickup_latitude, ride.pickup_longitude), 1)
+    contact_ready = bool(ride.status in ("accepted", "arrived", "started") and ride.passenger_share_phone and ride.driver_share_phone and passenger and driver)
+    contact_phone = None
+    if contact_ready and viewer.id == ride.passenger_id:
+        contact_phone = driver.phone
+    elif contact_ready and viewer.id == ride.driver_id:
+        contact_phone = passenger.phone
     return {
         "id": ride.id,
         "city": ride.city,
@@ -204,6 +242,10 @@ def _ride_dict(ride: Ride, viewer: Account, db: Session) -> dict:
         "driver_name": driver.display_name if driver else None,
         "pickup_pin": {"latitude": ride.pickup_latitude, "longitude": ride.pickup_longitude} if pin_visible else None,
         "pin_shared": bool(ride.share_pin and ride.pickup_latitude is not None),
+        "distance_to_pickup_km": distance_to_pickup,
+        "contact_ready": contact_ready,
+        "my_phone_shared": ride.passenger_share_phone if viewer.id == ride.passenger_id else ride.driver_share_phone if viewer.id == ride.driver_id else False,
+        "contact_phone": contact_phone,
         "rating_stars": (rating.stars if (rating := db.scalar(select(RideRating).where(RideRating.ride_id == ride.id))) else None),
         "cancellation_reason": ride.cancellation_reason,
         "created_at": ride.created_at.isoformat(),
@@ -290,7 +332,7 @@ def logout(response: Response):
 def me(account: Account = Depends(current_account), db: Session = Depends(get_db)):
     driver = db.scalar(select(DriverProfile).where(DriverProfile.account_id == account.id))
     return {"id": account.id, "name": account.display_name, "role": account.role, "language": account.language,
-            "driver": {"id": driver.id, "status": driver.status, "online": driver.online, "vehicle_type": driver.vehicle_type} if driver else None}
+            "driver": {"id": driver.id, "status": driver.status, "online": driver.online, "share_location": driver.share_location, "vehicle_type": driver.vehicle_type, "city": driver.city} if driver else None}
 
 
 @app.post("/api/drivers/apply")
@@ -313,11 +355,29 @@ def apply_driver(body: DriverApplication, account: Account = Depends(current_acc
 
 @app.get("/api/drivers")
 def available_drivers(city: Literal["Mahendranagar", "Dhangadhi"] | None = None, db: Session = Depends(get_db)):
-    query = select(DriverProfile).where(DriverProfile.status == "approved", DriverProfile.online.is_(True))
+    cutoff = now_utc() - DRIVER_STALE_AFTER
+    _clear_stale_driver_locations(db)
+    query = select(DriverProfile).where(DriverProfile.status == "approved", DriverProfile.online.is_(True), DriverProfile.last_seen >= cutoff)
     if city:
         query = query.where(DriverProfile.city == city)
     profiles = db.scalars(query).all()
     return [{"name": db.get(Account, p.account_id).display_name, "city": p.city, "vehicle_type": p.vehicle_type, "last_seen": p.last_seen.isoformat() if p.last_seen else None} for p in profiles]
+
+
+@app.post("/api/drivers/nearby")
+def nearby_drivers(body: NearbyDriversRequest, account: Account = Depends(current_account), db: Session = Depends(get_db)):
+    require_role(account, "passenger")
+    cutoff = now_utc() - DRIVER_STALE_AFTER
+    _clear_stale_driver_locations(db)
+    profiles = db.scalars(select(DriverProfile).where(DriverProfile.status == "approved", DriverProfile.online.is_(True), DriverProfile.last_seen >= cutoff, DriverProfile.city == body.city)).all()
+    items = []
+    for profile in profiles:
+        distance = None
+        if profile.share_location and profile.latitude is not None and profile.longitude is not None:
+            distance = round(_haversine_km(body.latitude, body.longitude, profile.latitude, profile.longitude), 1)
+        items.append({"name": db.get(Account, profile.account_id).display_name, "city": profile.city, "vehicle_type": profile.vehicle_type, "distance_km": distance})
+    items.sort(key=lambda item: item["distance_km"] if item["distance_km"] is not None else math.inf)
+    return {"distance_basis": "straight_line_estimate", "drivers": items}
 
 
 @app.put("/api/driver/availability")
@@ -327,13 +387,36 @@ def set_availability(body: AvailabilityInput, account: Account = Depends(current
     if not profile or profile.status != "approved":
         raise HTTPException(403, "Driver approval is required before going online")
     profile.online = body.online
+    profile.share_location = body.share_location and body.online
     profile.last_seen = now_utc()
-    if body.latitude is not None:
-        profile.latitude, profile.longitude = body.latitude, body.longitude
-    if not body.online:
-        profile.latitude = profile.longitude = None
+    profile.latitude = round(body.latitude, 3) if profile.share_location else None
+    profile.longitude = round(body.longitude, 3) if profile.share_location else None
     db.commit()
     return {"online": profile.online, "status": profile.status}
+
+
+@app.post("/api/driver/heartbeat")
+def driver_heartbeat(account: Account = Depends(current_account), db: Session = Depends(get_db)):
+    require_role(account, "driver")
+    profile = db.scalar(select(DriverProfile).where(DriverProfile.account_id == account.id))
+    if not profile or profile.status != "approved" or not profile.online:
+        raise HTTPException(409, "Only an approved online driver can send an availability heartbeat")
+    profile.last_seen = now_utc()
+    db.commit()
+    return {"online": True, "location_shared": profile.share_location}
+
+
+@app.put("/api/driver/location")
+def update_driver_location(body: NearbyDriversRequest, account: Account = Depends(current_account), db: Session = Depends(get_db)):
+    require_role(account, "driver")
+    profile = db.scalar(select(DriverProfile).where(DriverProfile.account_id == account.id))
+    if not profile or profile.status != "approved" or not profile.online or not profile.share_location:
+        raise HTTPException(409, "Location sharing must be explicitly enabled while an approved driver is online")
+    if body.city != profile.city:
+        raise HTTPException(422, "Location update city must match the approved driver city")
+    profile.latitude, profile.longitude, profile.last_seen = round(body.latitude, 3), round(body.longitude, 3), now_utc()
+    db.commit()
+    return {"updated": True, "shared_with": "same-city active ride matching only"}
 
 
 @app.get("/api/admin/drivers")
@@ -365,7 +448,8 @@ def request_ride(body: RideRequest, account: Account = Depends(current_account),
     ride = Ride(passenger_id=account.id, city=body.city, pickup=pickup, destination=destination, distance_km=body.distance_km,
                 ride_type=body.ride_type, seats=body.seats, fare_npr=_fare(body.distance_km, body.ride_type, body.seats),
                 payment_method=body.payment_method, status="requested", trip_code_hash=_otp_hash(account.id, code),
-                pickup_latitude=body.pickup_latitude if has_pin else None, pickup_longitude=body.pickup_longitude if has_pin else None, share_pin=has_pin)
+                pickup_latitude=body.pickup_latitude if has_pin else None, pickup_longitude=body.pickup_longitude if has_pin else None, share_pin=has_pin,
+                passenger_share_phone=body.share_phone)
     db.add(ride)
     db.commit()
     return {"ride": _ride_dict(ride, account, db), "trip_code": code, "payment_state": "cash_due_at_ride_end"}
@@ -373,6 +457,8 @@ def request_ride(body: RideRequest, account: Account = Depends(current_account),
 
 @app.get("/api/rides")
 def list_rides(account: Account = Depends(current_account), db: Session = Depends(get_db)):
+    if account.role == "driver":
+        _clear_stale_driver_locations(db)
     if account.role == "passenger":
         rides = db.scalars(select(Ride).where(Ride.passenger_id == account.id).order_by(Ride.created_at.desc()).limit(50)).all()
         return [_ride_dict(r, account, db) for r in rides]
@@ -380,8 +466,10 @@ def list_rides(account: Account = Depends(current_account), db: Session = Depend
         own = db.scalars(select(Ride).where(Ride.driver_id == account.id).order_by(Ride.created_at.desc()).limit(50)).all()
         profile = db.scalar(select(DriverProfile).where(DriverProfile.account_id == account.id))
         available = []
-        if profile and profile.status == "approved" and profile.online:
-            available = db.scalars(select(Ride).where(Ride.status == "requested", Ride.city == profile.city).order_by(Ride.created_at.asc()).limit(50)).all()
+        if profile and profile.status == "approved" and profile.online and profile.last_seen and profile.last_seen.replace(tzinfo=timezone.utc) >= now_utc() - DRIVER_STALE_AFTER:
+            available = list(db.scalars(select(Ride).where(Ride.status == "requested", Ride.city == profile.city).order_by(Ride.created_at.asc()).limit(50)).all())
+            if profile.share_location and profile.latitude is not None and profile.longitude is not None:
+                available.sort(key=lambda ride: _haversine_km(profile.latitude, profile.longitude, ride.pickup_latitude, ride.pickup_longitude) if ride.share_pin and ride.pickup_latitude is not None and ride.pickup_longitude is not None else math.inf)
         return [_ride_dict(r, account, db) for r in own] + [_ride_dict(r, account, db) for r in available]
     rides = db.scalars(select(Ride).order_by(Ride.created_at.desc()).limit(100)).all()
     return [_ride_dict(r, account, db) for r in rides]
@@ -400,7 +488,7 @@ def _assigned_ride(ride_id: str, account: Account, db: Session) -> Ride:
 def accept_ride(ride_id: str, account: Account = Depends(current_account), db: Session = Depends(get_db)):
     require_role(account, "driver")
     profile = db.scalar(select(DriverProfile).where(DriverProfile.account_id == account.id))
-    if not profile or profile.status != "approved" or not profile.online:
+    if not profile or profile.status != "approved" or not profile.online or not profile.last_seen or profile.last_seen.replace(tzinfo=timezone.utc) < now_utc() - DRIVER_STALE_AFTER:
         raise HTTPException(403, "An approved online driver profile is required")
     changed = db.execute(update(Ride).where(Ride.id == ride_id, Ride.status == "requested", Ride.city == profile.city).values(driver_id=account.id, status="accepted", updated_at=now_utc()))
     if changed.rowcount != 1:
@@ -441,6 +529,8 @@ def complete_ride(ride_id: str, account: Account = Depends(current_account), db:
     if ride.driver_id != account.id or ride.status != "started":
         raise HTTPException(409, "Only an active ride can be completed by its assigned driver")
     ride.status = "completed"
+    ride.share_pin, ride.pickup_latitude, ride.pickup_longitude = False, None, None
+    ride.passenger_share_phone = ride.driver_share_phone = False
     db.commit()
     return {"ride": _ride_dict(ride, account, db), "payment_state": "cash_due_at_ride_end"}
 
@@ -454,8 +544,24 @@ def cancel_ride(ride_id: str, body: CancelRide, account: Account = Depends(curre
         raise HTTPException(403, "Only the assigned driver can cancel this ride")
     ride.status, ride.cancellation_reason = "cancelled", body.reason.strip() or "Cancelled by participant"
     ride.share_pin, ride.pickup_latitude, ride.pickup_longitude = False, None, None
+    ride.passenger_share_phone = ride.driver_share_phone = False
     db.commit()
     return _ride_dict(ride, account, db)
+
+
+@app.post("/api/rides/{ride_id}/phone-consent")
+def set_phone_consent(ride_id: str, body: PhoneConsentInput, account: Account = Depends(current_account), db: Session = Depends(get_db)):
+    ride = _assigned_ride(ride_id, account, db)
+    if ride.status not in ("accepted", "arrived", "started"):
+        raise HTTPException(409, "Phone contact is available only during an active accepted ride")
+    if account.id == ride.passenger_id:
+        ride.passenger_share_phone = body.share_phone
+    elif account.id == ride.driver_id:
+        ride.driver_share_phone = body.share_phone
+    else:
+        raise HTTPException(403, "Only the passenger and assigned driver can consent")
+    db.commit()
+    return {"my_consent": body.share_phone, "mutual_consent": ride.passenger_share_phone and ride.driver_share_phone, "phone_shared": ride.passenger_share_phone and ride.driver_share_phone}
 
 
 @app.get("/api/rides/{ride_id}/messages")

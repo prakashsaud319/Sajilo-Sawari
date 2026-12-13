@@ -7,6 +7,7 @@
   <meta name="description" content="Book local auto-rickshaw rides in Mahendranagar and Dhangadhi." />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="/static/styles.css" />
   <title>Sajilo Sawari</title>
 </head>
@@ -17,7 +18,7 @@
     <section id="authView" class="auth-layout">
       <div class="intro"><p class="eyebrow">LOCAL AUTO RIDES · NEPAL</p><h1>Go where you need,<br /><em>the easy way.</em></h1><p>Book a short city ride in Mahendranagar or Dhangadhi. The fare is shown before you request.</p><div class="city-tags"><span>Mahendranagar</span><span>Dhangadhi</span></div></div>
       <form id="authForm" class="panel auth-panel">
-        <div id="authRequestStep"><h2>Sign in or create an account</h2><p class="subtle">Use your phone number. No real SMS is sent in this local development build.</p><label>Phone number<input name="phone" inputmode="tel" autocomplete="tel" placeholder="+97798XXXXXXXX" required minlength="8" maxlength="24" /></label><label>Your name<input name="name" autocomplete="name" required minlength="2" maxlength="80" /></label><button class="primary wide" type="submit">Get a development code</button></div>
+        <div id="authRequestStep"><h2>Sign in or create an account</h2><p class="subtle">Local development sign-in only. Enter a fictional +977 number; no SMS is sent and the number is not verified.</p><label>Phone number<input name="phone" inputmode="tel" autocomplete="tel" placeholder="+9779800000001" required minlength="8" maxlength="24" /></label><label>Your name<input name="name" autocomplete="name" required minlength="2" maxlength="80" /></label><button class="primary wide" type="submit">Get a development code</button></div>
         <div id="authVerifyStep" class="hidden"><h2>Enter your code</h2><p id="otpNotice" class="notice">Development code only. No SMS was sent.</p><label>Six-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required /></label><button class="primary wide" type="button" id="verifyButton">Continue</button><button class="text-button" type="button" id="changePhoneButton">Change phone number</button></div>
         <p class="fineprint">Local prototype: driver listings and ride updates come from real accounts in this database. Do not use for emergencies or real paid rides.</p>
       </form>
@@ -33,14 +34,16 @@
           <label>Pickup point<input name="pickup" required minlength="2" maxlength="160" placeholder="Landmark or pickup description" /></label>
           <details class="location-details"><summary>Saved places</summary><div id="savedPlacesList" class="list-state"></div><div class="form-row"><label>Save this pickup as<input id="placeLabel" maxlength="40" placeholder="Home, work…" /></label><button id="savePickup" class="secondary" type="button">Save pickup</button></div></details>
           <label>Destination<input name="destination" required minlength="2" maxlength="160" placeholder="Landmark or destination description" /></label>
-          <div class="form-row"><label>Approx. distance (km)<input name="distance" type="number" min="0.3" max="40" step="0.1" value="2" required /></label><label>Ride type<select name="rideType"><option value="solo">Solo</option><option value="shared">Shared seats</option></select></label></div>
+          <section class="map-card" aria-labelledby="mapHeading"><div class="map-heading"><div><p class="eyebrow">MAP PICKUP</p><h3 id="mapHeading">Select a pickup point</h3></div><span id="mapModeLabel" class="pill">Pickup</span></div><div id="map" role="application" aria-label="OpenStreetMap; click to place the selected map pin"><div class="map-loading">Loading map…</div></div><div class="map-tools"><button id="selectPickupMode" type="button" class="secondary active">Set pickup pin</button><button id="selectDestinationMode" type="button" class="secondary">Set destination pin</button><button id="locationButton" type="button" class="secondary">Use my location</button></div><p id="mapStatus" class="map-status">Map clicks stay on this device until you opt in to share the pickup pin.</p><label class="check map-consent"><input name="sharePin" type="checkbox" /> Share my pickup pin with the assigned driver</label><p class="attribution-note">Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>. This is a direct-line preview, not turn-by-turn routing.</p></section>
+          <div class="form-row"><label>Approx. road distance (km)<input name="distance" type="number" min="0.3" max="40" step="0.1" value="2" required /></label><label>Ride type<select name="rideType"><option value="solo">Solo</option><option value="shared">Shared seats</option></select></label></div>
           <label id="seatsField" class="hidden">Seats<input name="seats" type="number" min="1" max="6" value="1" /></label>
           <div class="fare-preview"><span>Estimated fare</span><strong id="farePreview">Rs 80</strong><small>Estimate from the entered distance. Cash is due to the driver at the end.</small></div>
-          <details class="location-details"><summary>Optional pickup pin</summary><p>Precise location sharing is off by default. If you choose to share, the assigned driver can see the pickup pin only after accepting.</p><label class="check"><input name="sharePin" type="checkbox" /> Share my current pickup location with the assigned driver</label><button id="locationButton" class="secondary" type="button">Use my location</button><span id="locationStatus" class="subtle"></span></details>
+          <label class="check"><input name="sharePhone" type="checkbox" /> Let the driver call me after accepting. My number is shown only if they also agree to share theirs.</label>
+          <p class="map-status">You can use in-app trip messages instead. Contact numbers stay hidden unless both sides opt in.</p>
           <button class="primary wide" type="submit">Request an auto</button>
           <p class="fineprint">The request is sent to real approved drivers who are online in the selected city. No driver means it stays pending; no ride is confirmed until a driver accepts.</p>
         </form>
-        <aside class="panel side-panel"><div class="section-title"><div><p class="eyebrow">LIVE AVAILABILITY</p><h2>Drivers online</h2></div><button id="refreshButton" class="icon-button" type="button" aria-label="Refresh">↻</button></div><div id="driversList" class="list-state">Sign in to check live driver availability.</div><div class="separator"></div><div class="notice"><strong>Honest status</strong><p>Only drivers who applied, were approved, and are currently online appear here. The map and payment providers are not connected in this local build.</p></div></aside>
+        <aside class="panel side-panel"><div class="section-title"><div><p class="eyebrow">LIVE AVAILABILITY</p><h2>Drivers online</h2></div><button id="refreshButton" class="icon-button" type="button" aria-label="Refresh">↻</button></div><div id="driversList" class="list-state">Sign in to check live driver availability.</div><div class="separator"></div><div class="notice"><strong>How nearest matching works</strong><p>When you opt in to share a pickup pin, online drivers who also share location are ranked by straight-line distance. If either side keeps location off, only same-city availability is shown. Road routing is not connected.</p></div></aside>
       </section>
       <section id="tripsPanel" class="panel hidden"><div class="section-title"><div><p class="eyebrow">REAL DATABASE RECORDS</p><h2>Trips</h2></div><button id="tripsRefresh" class="secondary" type="button">Refresh</button></div><div id="tripsList" class="list-state">Loading trips…</div></section>
       <section id="driverPanel" class="panel hidden"><div id="driverContent"></div></section>
@@ -49,6 +52,7 @@
     </section>
   </main>
   <dialog id="codeDialog" class="dialog"><div class="dialog-content"><p class="eyebrow">KEEP THIS CODE PRIVATE</p><h2>Ride request saved</h2><p>Your trip code is used by the assigned driver to start this ride.</p><div id="tripCode" class="trip-code"></div><p class="fineprint">Cash is due at the end of the trip. The request itself does not mean a driver has accepted.</p><button id="codeDone" class="primary wide" type="button">Got it</button></div></dialog>
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" defer></script>
   <script src="/static/app.js" defer></script>
   <script>if ('serviceWorker' in navigator) window.addEventListener('load',()=>navigator.serviceWorker.register('/service-worker.js').catch(()=>{}));</script>
 </body>

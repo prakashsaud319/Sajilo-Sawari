@@ -20,9 +20,18 @@
   calculated server-side from the existing demo formula and entered distance.
 - **Additional flows**: participant-only trip messages, one passenger rating
   per completed ride, driver aggregates, and account-owned saved landmarks.
-- **Location**: no automatic geolocation. The passenger must request location
-  in the browser and opt in to share a pickup pin. Only the assigned driver can
-  see it. The pin is cleared on cancellation.
+- **Map and proximity**: Leaflet with attributed online OpenStreetMap tiles.
+  The map supports pickup/destination pin selection and explicit browser GPS
+  capture. Pin sharing is off by default; the assigned driver receives a
+  passenger pin only after accepting. Approved drivers independently opt in to
+  live location; the browser refreshes it every 20 seconds and stale sessions
+  expire from availability after 60 seconds. Matching uses server-side
+  Haversine distance and exposes the estimate without exposing driver
+  coordinates. This is straight-line proximity, not road routing or ETA.
+- **Phone contact**: passenger consent may be recorded at request time and each
+  participant can change their own consent for an active accepted ride. The API
+  returns the other party's number only while both consent and the ride remains
+  active. Cancellation clears location and contact consent.
 
 ## Not yet implemented
 
@@ -30,8 +39,9 @@
   account recovery and abuse controls by IP/device.
 - eSewa and Khalti checkout/webhook verification. Only cash can be selected;
   a recorded fare is not proof that cash was paid.
-- Geocoding, routable map, live driver position updates, ETA, push notifications
-  or automatic dispatch. A driver must accept a request explicitly.
+- Geocoding, road routing, ETA, push notifications or automatic dispatch. A
+  driver must accept a request explicitly. Community OSM tiles are online only
+  and must not be treated as an offline or guaranteed production tile service.
 - Driver document collection and identity/vehicle verification. Local admin
   approval is an internal review event only.
 - End-to-end encrypted trip messages, production privacy review, backups,

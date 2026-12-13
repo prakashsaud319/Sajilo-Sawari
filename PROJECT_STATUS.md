@@ -19,6 +19,21 @@ Updated 13 December 2026.
   database and did not contact SMS or payment services.
 - Python syntax compilation and JavaScript syntax check passed.
 - The local development preview is running at `http://127.0.0.1:8010`.
+- Added a Leaflet map centered approximately on Mahendranagar/Dhangadhi, map
+  clicks for pickup/destination, and explicit browser GPS capture. OpenStreetMap
+  tiles include attribution and require internet access.
+- Passenger pickup sharing and driver live-location sharing are independent,
+  off-by-default opt-ins. The driver browser sends a fresh position while
+  online; stale drivers expire after 60 seconds. Nearby estimates are
+  straight-line distances and do not expose driver coordinates to passengers.
+- Added per-ride mutual phone consent. Only after both passenger and assigned
+  driver agree during an active ride does the API reveal their respective
+  phone number and show a dialer link.
+- Applied Alembic migration `0003_location_contact` to the local development
+  database. A temporary fictional-account API smoke flow passed for GPS opt-in,
+  nearby distance, pickup-pin visibility after acceptance, and mutual phone
+  sharing. Temporary test data was isolated and removed.
+- Re-ran `node --check frontend/app.js` and Python `compileall` successfully.
 
 ## Boundaries and outstanding work
 
@@ -27,14 +42,17 @@ Updated 13 December 2026.
   cannot sign in until a production SMS provider is implemented.
 - Cash is the only selectable method. Cash completion is recorded as a trip
   event, not independently verified payment.
-- No map, geocoding, route distance, live driver tracking, push service,
-  document verification or production dispatch exists yet. Ride distance is
-  entered by the passenger and affects the estimated fare.
+- Map tiles are online OpenStreetMap community tiles; there are no offline map
+  downloads, geocoding, street routing, route ETA, guaranteed GPS accuracy,
+  push service, document verification or production dispatch. Ride fare uses
+  a rough distance estimate entered/derived by the passenger, not a routed
+  distance.
 - Admin driver approval is not proof of identity or vehicle documents.
 - Trip chat is not end-to-end encrypted. The local database should contain
   fictional development records only.
-- Docker/PostgreSQL startup, browser UI flows, mobile layouts, external
-  integrations and deployment have not been verified in this session.
+- Docker/PostgreSQL startup, real-device browser location, mobile layouts,
+  external SMS integrations and deployment have not been verified in this
+  session. Automated UI test coverage has not been added.
 - No tests were added. The API smoke workflow was performed manually.
 
 ## Run

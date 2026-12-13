@@ -30,10 +30,38 @@ python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 Open `http://127.0.0.1:8000`. API docs are at `http://127.0.0.1:8000/docs`.
-For a local development flow, sign in as the configured admin and a separate
-passenger/driver in a private browser window. Approve the driver from the Admin
-tab, then sign in as that driver and go online before sending a passenger ride
-request. Trip data is persisted in `sajilo-sawari.db`.
+To sign in, type any fictional number in international format such as
+`+9779800000001`, enter a name, select **Get a development code**, then enter
+the six-digit code shown on the page. This is a local development OTP only:
+no SMS or phone ownership check occurs. Do not enter a real personal number.
+The number configured as `ADMIN_PHONE` gets the admin role; all other new
+numbers get passenger accounts. To test driver features, apply from a separate
+fictional account, approve it from the admin account, then sign in as that
+driver and open **Driver**.
+
+For a booking, choose a pickup and destination by clicking the map, or enter
+landmark descriptions. **Use my location** asks the browser for permission only
+after a click. A pickup pin is local until **Share my pickup pin** is checked;
+the assigned driver receives it after accepting. The passenger and the driver
+can each separately consent to phone sharing on an accepted trip. Neither side
+sees a number until both consent; **Call** opens the device's dialer and never
+places a call automatically. Trip messages remain available as an alternative.
+
+Drivers can go online without sharing location. To support nearest-driver
+estimates, check **Share my live location** before going online and approve the
+browser prompt. The app updates the shared position every 20 seconds while the
+driver is online and sharing; if updates stop, the server marks availability
+stale after 60 seconds. The passenger sees only an approximate straight-line
+distance, not the driver's coordinates. Drivers see opted-in pickup requests
+ranked by straight-line distance; an exact pickup pin is revealed to the
+assigned driver only after acceptance. No street routing or road distance API
+is connected. The passenger-entered/estimated road distance affects the fare.
+
+The map uses online OpenStreetMap raster tiles and displays the required
+attribution. Internet access is needed to load tiles; the standard community
+tile endpoint is not an offline map or a guaranteed production service. Do not
+prefetch its tiles for offline use. Use a contracted tile provider or a
+self-hosted service before production.
 
 ## Run with Docker Compose
 
@@ -47,9 +75,14 @@ Copy `.env.example` to `.env`, set a unique `APP_SECRET` and optionally
   returns unavailable until a real SMS delivery adapter is implemented.
 - Only cash rides can be requested. The API records cash due after the trip;
   it does not verify a payment.
-- Pickup pins are off by default. Browser location is requested only after the
-  user presses **Use my location**, and a pin is sent only when the checkbox is
-  enabled. Only the assigned driver receives the coordinates.
+- Passenger and driver location sharing are off by default. Browser location is
+  requested only after an explicit control. Passenger pins reach only the
+  assigned driver after acceptance. Driver positions are used for distance
+  estimates and are not included in the public driver listing.
+- Phone contact is per-trip mutual consent; numbers are returned only to the
+  two trip participants during an accepted/arrived/started trip.
+- Map proximity is a Haversine straight-line estimate. Road routes, GPS quality
+  guarantees, and offline tiles are not available.
 - Ride requests are visible to approved, online drivers in the same city.
   A trip is accepted only after a driver explicitly accepts it.
 - The prototype root `index.html` remains a simulated demo and is separate from
