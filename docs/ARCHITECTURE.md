@@ -1,67 +1,55 @@
-# Sajilo Sawari — Architecture
+# Sajilo Sawari architecture
 
-Auto-rickshaw ride-hailing for short intra-city trips in Mahendranagar and
-Dhangadhi, Kanchanpur/Kailali, Nepal. Landmark-to-landmark booking, fixed
-transparent fares plus offer-your-fare, cash-first, Nepali-first UI.
+## Current local MVP
 
-## Stack
+- **Web client**: responsive HTML, CSS and JavaScript in `frontend/`, served by
+  the same-origin FastAPI application. A small service worker caches only the
+  application shell; API records are never claimed to work offline.
+- **API**: FastAPI routes in `app/main.py`; interactive docs at `/docs` and
+  OpenAPI at `/openapi.json`.
+- **Persistence**: SQLAlchemy with an Alembic initial migration. SQLite is the
+  default for local development. Docker Compose runs PostgreSQL.
+- **Authentication**: short-lived, signed, HttpOnly, SameSite cookies. OTP
+  creation is development-only, expires after five minutes, and is limited to
+  five verification attempts and one request per 45 seconds per phone.
+- **Roles**: passengers, drivers and administrators. A configured development
+  administrator phone is promoted on OTP sign-in. Driver applications require
+  an administrator approval before the driver can appear online.
+- **Trips**: persisted requests, city-specific driver acceptance, passenger
+  trip code, arrival, start, completion and cancellation transitions. Fare is
+  calculated server-side from the existing demo formula and entered distance.
+- **Additional flows**: participant-only trip messages, one passenger rating
+  per completed ride, driver aggregates, and account-owned saved landmarks.
+- **Location**: no automatic geolocation. The passenger must request location
+  in the browser and opt in to share a pickup pin. Only the assigned driver can
+  see it. The pin is cleared on cancellation.
 
-- **Client**: single-page web app (installable PWA target; Play Store via
-  Trusted Web Activity once the closed test passes).
-- **Backend (Sprint 2)**: hosted app server + relational database. Real
-  accounts, sessions, trips, offers, messages, ratings and an earnings
-  ledger — no more single-browser simulation.
-- **Maps**: OpenStreetMap tiles (Leaflet), static-map fallback when tiles
-  are unreachable.
-- **Planned integrations (Sprint 3)**: SMS OTP gateway (Nepal), eSewa /
-  Khalti merchant payments, push notifications.
+## Not yet implemented
 
-## Data model
+- Production SMS delivery, OTP vendor callbacks, phone-number verification,
+  account recovery and abuse controls by IP/device.
+- eSewa and Khalti checkout/webhook verification. Only cash can be selected;
+  a recorded fare is not proof that cash was paid.
+- Geocoding, routable map, live driver position updates, ETA, push notifications
+  or automatic dispatch. A driver must accept a request explicitly.
+- Driver document collection and identity/vehicle verification. Local admin
+  approval is an internal review event only.
+- End-to-end encrypted trip messages, production privacy review, backups,
+  retention jobs, monitoring, deployment and Android/TWA packaging.
+- Full Nepali translation. The language toggle currently translates the main
+  navigation and sign-in strings; many booking and driver strings remain English.
 
-- `accounts` — phone-number identity, role (passenger / driver / admin),
-  profile, language, city.
-- `otp_codes` — 6-digit login codes with expiry. In the closed-test build
-  the code is shown on screen, clearly labelled, until an SMS gateway is
-  connected.
-- `sessions` — login sessions per account.
-- `driver_profiles` — onboarding application + four-document verification
-  checklist (driving licence, blue book, insurance, photo ID). A driver can
-  only go online after all four documents are verified and an admin
-  approves.
-- `trips` — one shared record per booking: passenger, driver, city,
-  pickup/drop landmarks, distance, fare mode (fixed / offer), fare,
-  platform fee (10%), driver net, payment method/status, trip code,
-  status lifecycle (requested → accepted → arrived → started → completed /
-  cancelled / no-show), cancel reason, rating.
-- `offers` — passenger offer + driver counters for offer-your-fare trips.
-- `messages` — in-trip chat between passenger and driver.
-- `saved_places` — editable Home/Work per account.
+## Product data model
 
-## Fare engine
+- `accounts`: phone identity, display name, role and language.
+- `otp_codes`: one hashed, short-lived code per phone with an attempt count.
+- `driver_profiles`: city, vehicle type, plate, review status, online state and
+  optional device location fields.
+- `rides`: passenger, accepted driver, manually entered pickup/destination,
+  distance estimate, fare, lifecycle, one-way hashed trip code, and opt-in pin.
+- `trip_messages`: short participant-only chat messages.
+- `ride_ratings`: one passenger rating per completed ride.
+- `saved_places`: account-owned text landmarks, without precise coordinates.
 
-- Base Rs 40 + Rs 18/km, minimum fare Rs 60, rounded to the nearest Rs 5.
-- Shared seat ≈ 60% of solo fare.
-- Promo `SAJILO10` = 10% off fixed fares.
-- Platform commission 10%; driver sees gross, fee and net before accepting.
-- Passenger no-show fee Rs 30.
-
-## Safety
-
-- 4-digit trip code: driver must enter the passenger's code to start.
-- Verified driver identity (documents + admin approval).
-- Share-trip, SOS numbers (100 police, 103 traffic, 102 ambulance).
-- Call links and in-trip chat; no personal numbers exposed in listings.
-
-## Cities and landmarks
-
-- Mahendranagar: 13 landmarks. Dhangadhi: 11 landmarks.
-- Landmark search + GPS "Near me" for pickup.
-- English / नेपाली full UI toggle.
-
-## Launch path
-
-1. Sprint 2 closed test (this build) with 15–20 testers.
-2. Google Play: new personal developer accounts must run a closed test
-   with ≥12 testers opted in for 14 continuous days before production
-   access; review after that.
-3. Sprint 3: SMS OTP, eSewa/Khalti, push, driver payouts.
+The original root `index.html` remains a clearly labelled simulated prototype.
+It is not connected to this database or API.

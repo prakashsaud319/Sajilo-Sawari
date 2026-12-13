@@ -1,0 +1,12 @@
+{
+  "name": "Sajilo Sawari",
+  "short_name": "Sawari",
+  "description": "Local auto-rickshaw rides in Mahendranagar and Dhangadhi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f8f5",
+  "theme_color": "#0d604b",
+  "lang": "en",
+  "icons": [{ "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

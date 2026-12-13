@@ -12,7 +12,9 @@ In Kanchanpur and Kailali there are no taxis — the auto rickshaw *is* the taxi
 - **Auto owners/drivers** burn fuel circling for customers instead of being matched to the nearest waiting passenger.
 - **The cities** have thousands of autos and zero digital infrastructure for them.
 
-## The product
+## Product goals
+
+These describe the intended service; they are not all available in the current local build.
 
 - **Landmark-to-landmark booking** — pickups the way people actually speak: "bus park gate", "hospital", "campus chowk", "bazaar"
 - **Short intra-city trips** — 1–6 km hops across Mahendranagar and Dhangadhi
@@ -24,20 +26,41 @@ In Kanchanpur and Kailali there are no taxis — the auto rickshaw *is* the taxi
 - **Nepali-first UI** with English toggle; light enough for budget Android phones
 - **Safety** — driver photo + plate before pickup, share-trip, SOS
 
-## Sprint board
+## Current implementation status
 
-Working in public, sprint by sprint. Each sprint ships to this repo.
+The root `index.html` is a **demonstration prototype**. Its drivers, trips,
+availability and earnings are simulated. It is not a production service.
 
-- [x] **Sprint 1 — Product prototype** ✅: interactive passenger + driver flows, live map of both cities, fare engine, booking lifecycle — shipped as `index.html` (open it in any browser)
-- [x] **Sprint 2 — Real app core**: production web app (PWA), phone-OTP login design, backend API + database, driver onboarding & verification, admin panel
-- [x] **Sprint 3 — Complete & harden**: eSewa/Khalti payments, SMS notifications, ratings & reviews, demand heatmap for drivers
-- [ ] **Sprint 4 — Launch prep**: Android packaging for Google Play (TWA), store listing, Mahendranagar pilot plan (first 20 drivers), pricing validation
+The first local full-stack MVP is implemented under `app/` and `frontend/`.
+It stores accounts, driver applications, ride lifecycle records, trip chat,
+ratings and saved places in SQLite or PostgreSQL. A manual local workflow using
+fictional accounts completed a ride. OTP codes are shown only in development
+mode; this does not send SMS. Driver approval is an administrator action.
+Online payment providers, production SMS, route calculation and Google Play
+packaging are not implemented or enabled.
 
-## Tech direction
+| Area | Status in this repository |
+| --- | --- |
+| Passenger and driver prototype | Demo only; `index.html` |
+| Local API and database | Implemented; FastAPI + SQLAlchemy + Alembic |
+| Phone OTP | Development-only code; no SMS transmission |
+| Booking and driver acceptance | Local persisted lifecycle |
+| Cash | Recorded as cash due after completion; no payment processing |
+| eSewa / Khalti | Not implemented |
+| Live routing / map | Not implemented; pickup pin sharing is opt-in |
+| Android / Play Store | Not implemented |
+| Real-world pilot | Not conducted |
 
-- Progressive Web App (installable, works on low-end Android) wrapped for Google Play via Trusted Web Activity
-- Live maps on OpenStreetMap
-- Backend API + relational database (trips, drivers, passengers, fares, ratings)
+## Run locally
+
+See [`docs/LOCAL_DEVELOPMENT.md`](docs/LOCAL_DEVELOPMENT.md). The local API
+serves the frontend at `http://127.0.0.1:8000`, API documentation at `/docs`,
+and its generated OpenAPI schema at `/openapi.json`. SQLite is the default;
+Docker Compose provides a local PostgreSQL database. Bindings stay on loopback.
+
+Do not use the development OTP mode for real accounts or rides. Do not enter
+real driver identity documents, payment credentials, or sensitive passenger
+information in this prototype.
 
 ## Founder
 
@@ -46,4 +69,6 @@ Portfolio: https://www.saudprakash.com.np
 
 ## Status
 
-🚧 In active development — Sprint 2 production core shipped (10 Dec 2026) — real accounts, database, driver onboarding, admin. Sprint 1.3 shipped (10 Dec 2026): passenger and driver sides linked into one marketplace (shared trip, trip-code start, failure states, driver net earnings). Sprint 3 shipped (10 Dec 2026): notification feed, reference-based eSewa/Khalti test checkout, security hardening, transparency section, offline handling. Launch (Play account + merchant accounts + SMS gateway) when ready.
+🚧 Full-stack local MVP work is underway. This repository's existing public
+prototype is still simulated. No external service, payment, SMS gateway, live
+pilot or production deployment has been verified.
