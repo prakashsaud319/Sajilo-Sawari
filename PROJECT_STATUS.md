@@ -1,8 +1,8 @@
 # Project status
 
-Updated 13 December 2026.
+Updated 25 December 2026.
 
-## Implemented in this branch
+## Implemented on main
 
 - FastAPI application and responsive browser UI with passenger and driver
   accounts, driver review, ride lifecycle, participant chat, ratings, and
@@ -37,7 +37,10 @@ payment key that activates every Nepal gateway.
 
 ## Verification status
 
-- Python test suite: **6 passed** (`.venv\Scripts\python.exe -m pytest -q tests`).
+- Python test suite: **6 passed**, re-verified fresh on 25 Dec 2026 in a clean
+  virtualenv before merging `codex/full-stack-mvp` into `main`
+  (`python -m pytest -q tests`, Python 3.12). CI now runs the suite on every
+  push to `main` and on pull requests.
 - Frontend JavaScript syntax: passed (`node --check frontend/app.js`).
 - Python source compilation: passed (`compileall app migrations tests`).
 - `git diff --check`: passed; only Git's line-ending normalization notices.
@@ -66,3 +69,16 @@ security breaches.
 
 See [`docs/LOCAL_DEVELOPMENT.md`](docs/LOCAL_DEVELOPMENT.md) for local setup,
 provider configuration, and safety boundaries.
+
+## Repo-truth note (25 December 2026)
+
+Until today the full-stack MVP existed only on the unmerged
+`codex/full-stack-mvp` branch, while `main`, the README sprint board and the
+live site (https://sajilo-sawari.vercel.app) presented the Sprint 1
+simulated prototype with Sprint 2/3 marked shipped. The branch was verified
+fresh (6/6 tests, JS syntax, compileall, `/api/health` and
+`/api/capabilities` smoke checks) and merged into `main`. The backend is
+still **local-only and not deployed**; the live site remains the simulated
+prototype (`index.html`, unchanged by the merge). `vercel.json` pins the
+framework to `null` so the static prototype deploy is not hijacked by
+Python/FastAPI detection now that `pyproject.toml` and `app/` are on `main`.

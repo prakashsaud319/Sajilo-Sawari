@@ -28,10 +28,14 @@ These describe the intended service; they are not all available in the current l
 
 ## Current implementation status
 
+Live demo (simulated prototype only): https://sajilo-sawari.vercel.app
+
 The root `index.html` is a **demonstration prototype**. Its drivers, trips,
 availability and earnings are simulated. It is not a production service.
 
-The full-stack MVP is implemented under `app/` and `frontend/`. It stores
+The full-stack MVP is implemented under `app/` and `frontend/` and merged
+into `main` on 25 Dec 2026 (it previously lived only on the
+`codex/full-stack-mvp` branch). It is **not deployed**; run it locally. It stores
 accounts, driver applications, ride lifecycle records, trip chat, ratings and
 saved places in SQLite or PostgreSQL. Authentication now supports local
 development OTP and an optional Twilio Verify adapter. Khalti/eSewa code paths
